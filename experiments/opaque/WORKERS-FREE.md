@@ -42,7 +42,7 @@
   node scripts/sample-browser.mjs warm "$LAB_ORIGIN" 100 > .wrangler/warm.jsonl
   ```
 
-  在執行有憑證的 `seed` 前，先依第 4 節開始收集平台紀錄。`warm` 的次數是每種情境的嘗試次數；依實際 isolate 分組，必要時補樣。
+  在執行有憑證的 `seed` 前，先依第 4 節開始收集平台紀錄。`warm` 的次數是每種情境的嘗試次數；可在次數後加 `success`、`wrong-passphrase` 或 `invalid-ke3` 補單一情境。依實際 isolate 判斷是否為暖樣本。
 
 ## 3. 依各 HTTP 請求取樣
 

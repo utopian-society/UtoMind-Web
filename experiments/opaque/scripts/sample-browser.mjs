@@ -131,7 +131,7 @@ async function sample(page, fixture, scenario, phase, switchVersion, config, spa
 async function main() {
   const [mode, rawOrigin, arg, ...versions] = process.argv.slice(2);
   if (!["check", "seed", "warm", "cold-start", "cold-finish"].includes(mode) || !rawOrigin) {
-    throw new MeasurementError("Usage: node scripts/sample-browser.mjs check|seed|warm|cold-start|cold-finish ORIGIN [count|scenario] [version IDs...]");
+    throw new MeasurementError("Usage: sample-browser.mjs check|seed ORIGIN; warm ORIGIN COUNT [SCENARIO]; cold-start|cold-finish ORIGIN SCENARIO VERSION...");
   }
   const url = new URL(rawOrigin);
   if (rawOrigin !== url.origin || (url.protocol !== "https:" && url.hostname !== "127.0.0.1")) {
@@ -149,6 +149,10 @@ async function main() {
     }
   }
   const count = mode === "warm" ? Number(arg) : 0;
+  const warmScenario = mode === "warm" ? versions[0] : undefined;
+  if (mode === "warm" && (versions.length > 1 || (warmScenario && !Object.hasOwn(scenarios, warmScenario)))) {
+    throw new MeasurementError("Invalid warm scenario");
+  }
   const spacing = Number(process.env.OPAQUE_LAB_SPACING_MS ?? 0);
   if ((mode === "warm" && (!Number.isInteger(count) || count < 1 || count > 500))
       || !Number.isInteger(spacing) || spacing < 0 || spacing > 10_000) {
@@ -174,8 +178,9 @@ async function main() {
     }
     if (mode === "seed") await run("registration");
     else if (mode === "warm") {
+      const selected = warmScenario ? [warmScenario] : Object.keys(scenarios);
       for (let attempt = 0; attempt < count; attempt++) {
-        for (const scenario of Object.keys(scenarios)) await run(scenario);
+        for (const scenario of selected) await run(scenario);
       }
     } else {
       for (const version of versions) await run(arg, version);
