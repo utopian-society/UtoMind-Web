@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onDestroy, onMount } from 'svelte';
   import CardLibrary from './CardLibrary.svelte';
   import CourseNotes from './CourseNotes.svelte';
   import TodayReview from './TodayReview.svelte';
@@ -28,6 +28,7 @@
   let saveError = $state('');
   let exportingId = $state<string | null>(null);
   let failedExportId = $state<string | null>(null);
+  const exportLifetime = new AbortController();
   let courseListRequest = 0;
   const courseById = $derived(new Map(savedCourses.map((course) => [course.id, course])));
   const selected = $derived(selectedId === null ? null : courseById.get(selectedId) ?? null);
@@ -105,9 +106,10 @@
     exportingId = id;
     failedExportId = null;
     try {
-      downloadCourseMarkdown(await courses.loadExportSnapshot(id));
+      const snapshot = await courses.loadExportSnapshot(id, exportLifetime.signal);
+      if (!exportLifetime.signal.aborted) downloadCourseMarkdown(snapshot);
     } catch {
-      failedExportId = id;
+      if (!exportLifetime.signal.aborted) failedExportId = id;
     } finally {
       exportingId = null;
     }
@@ -137,6 +139,7 @@
   }
 
   onMount(() => { void refreshCourses(); });
+  onDestroy(() => exportLifetime.abort());
 </script>
 
 {#snippet globalActions(disabled: boolean)}

@@ -19,7 +19,7 @@ export interface CourseRepository {
   create(name: string): Promise<Course>;
   rename(base: CourseVersion, name: string): Promise<Course>;
   changeStatus(base: Pick<CourseVersion, 'id' | 'version'>, status: CourseStatus): Promise<Course>;
-  loadExportSnapshot(id: string): Promise<CourseExportSnapshot>;
+  loadExportSnapshot(id: string, signal?: AbortSignal): Promise<CourseExportSnapshot>;
 }
 
 export class CourseChangedError extends Error {}
@@ -137,9 +137,9 @@ export function createCourseRepository(
       return course;
     },
 
-    async loadExportSnapshot(id) {
+    async loadExportSnapshot(id, signal) {
       if (!isUuidV4(id)) throw new Error('Invalid course ID');
-      const response = await requestWorkspace(request, `/api/courses/${id}/snapshot`);
+      const response = await requestWorkspace(request, `/api/courses/${id}/snapshot`, { signal });
       if (!response.ok) throw new Error('Could not read course snapshot');
       const result: unknown = await response.json();
       if (typeof result !== 'object' || result === null || !('course' in result)
@@ -148,6 +148,7 @@ export function createCourseRepository(
       }
       const course = await readCourse(result.course);
       if (course.id !== id || course.name === null) throw new Error('Unreadable course in snapshot');
+      signal?.throwIfAborted();
       const [notes, cards] = await Promise.all([
         readDocuments(result.notes, id, 'cornell-note', readCornellNote),
         readDocuments(result.cards, id, 'card', (value) => {
