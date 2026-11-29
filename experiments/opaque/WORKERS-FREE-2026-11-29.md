@@ -5,18 +5,30 @@
 ## 部署及核對
 
 - 基底 `bb876cb`、受限實驗入口 `b1a90d8`，`compatibility_date = "2026-11-01"`。Rust 1.99.1、Wrangler 4.168.0、worker-build 0.8.7、wasm-bindgen 0.2.130、Binaryen 132；Rust release `opt-level=3`、fat LTO，Worker WASM `wasm-opt -O3`。
-- 受限版本的 Worker WASM 442,589 bytes，SHA-256 `f7786f06e9e140d31ae80ff8641ffb177b23b8b2fe14873ba37474c54f0deb01`。Wrangler 回報部署驗證的 Worker startup 1 ms；這不是登入請求的 CPU。
+- 受限版本的 Worker WASM 442,589 bytes，SHA-256 `f7786f06e9e140d31ae80ff8641ffb177b23b8b2fe14873ba37474c54f0deb01`。Wrangler 回報版本上傳驗證的 Worker startup 1–3 ms；這不是登入請求的 CPU。
 - 建立隔離 Worker 和同名 D1 `utomind-opaque-lab-df32007b`。同一帳戶中，獨立供應商測試 Worker 的一次性 `[limits] cpu_ms = 20` `versions upload` 於 UTC 11:22 被 Cloudflare API `100328` 拒絕：`CPU limits are not supported for the Free plan.` 該版本未上傳或啟用。Workers Free 也會回 `usageModel: standard`，不能用該欄位判帳戶方案。
 - 專用 Custom Domain 使用全站 Basic Secret，`workers.dev` 和 Preview URLs 皆停用。正常 DNS 下，匿名頁面、JS、WASM 和四個 POST API 9/9 回入口 `401` 後才種入一筆合成資料。各組沿用同一測試註冊記錄、密文與伺服器設定。入口檢查 CPU 已計入。`npm run test:browser` 3/3 通過。
 
 ## 量測方法
 
 - `workers.dev` 曾在 HKG 回 HTTP 500／Cloudflare `1101`；連只回 `401` 的純 JS、沒有 Assets/WASM/D1 的對照也重現（例：UTC 11:21，Ray `a621396c1ee39d7d-HKG`）。以下樣本皆經授權的 Custom Domain。`1101` 未納入 CPU 判定。
-- Workers Observability REST Query 回 `403`；[Wrangler Tail](WORKERS-FREE.md#wrangler-oauth-無法查-workers-logs-時) 提供逐請求的 `cpuTime`／`wallTime`。Tail 遮蔽 URL 查詢值及 `Authorization`，按 Ray ID 並核對路徑及 isolate 與瀏覽器樣本配對。CPU 是整數毫秒；10 筆正確主密語冷啟動另以 Cloudflare GraphQL UTC 秒、版本、邊緣位置、狀態、`sum.requests=1`、`avg.sampleInterval=1` 比對微秒值，10/10 均超限。
+- Workers Observability REST Query 回 `403`；[Wrangler Tail](WORKERS-FREE.md#wrangler-oauth-無法查-workers-logs-時) 提供逐請求的 `cpuTime`／`wallTime`。Tail 遮蔽 URL 查詢值及 `Authorization`，按 Ray ID 並核對路徑及 isolate 與瀏覽器樣本配對。CPU 是整數毫秒；10 筆正確主密語冷啟動另以 Cloudflare GraphQL UTC 秒、版本、邊緣位置、狀態、`sum.requests=1`、`avg.sampleInterval=1` 比對微秒值，10/10 均超限。這 10 筆的 GraphQL `startupCpuTimeUs` 為 9,090–17,139 μs，平台另列，未加到每請求 CPU。
 - 冷請求必須是目標版本、不同 isolate、`first=1`。暖請求須在同一 isolate 已成功處理 `login/start` 後，且 `first=0`。錯誤主密語在瀏覽器驗 KE2 失敗，未送 KE3；無效 KE3 只計 Worker 記錄 `opaque-lab verify-ke3` 的 `401`。
 
-## 初次結果
+## 冷請求：HKG，UTC 11:30–11:38
 
-2026-11-29 11:30–11:31 UTC，HKG。[逐筆 CSV](WORKERS-FREE-SAMPLES.csv) 保留 10 個首 `login/start` 和同一流程的 `login/finish`。CPU 排序取 nearest rank；冷 `login/start`：n=10、p50 24 ms、p95/p99/最大值 33 ms、超過 10 ms 為 10/10。10 次都回 `200` 且成功解鎖，沒有 CPU 中止或缺值；HTTP 成功仍不能滿足規格的 10 ms 門檻。
+[逐筆 CSV](WORKERS-FREE-SAMPLES.csv) 保留目標請求及其同一流程的另一請求。CPU 統計為整數毫秒、百分位取 nearest rank。10 次正確主密語的冷 `login/start` 全回 `200` 並成功解鎖；10/10 的 CPU 耗用仍超過門檻。
 
-較早的暖請求快速批次完成 330 個瀏覽器操作（各情境 110 次）和 550 筆 API；Tail 因取樣只有 150 筆可配對，149 筆符合暖樣本條件，CPU 最大 8 ms。其餘 400 筆沒有逐筆 CPU，不算通過。
+| 路徑 | 情境 | n | p50 | p95 | p99 | 最大 | >10 ms | CPU 中止 | 異常 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `login/start` | 正確主密語 | 10 | 24 | 33 | 33 | 33 | 10 | 0 | 0 |
+| `login/start` | 錯誤主密語 | 9 | 19 | 34 | 34 | 34 | 6 | 0 | 0 |
+| `login/start` | 無效 KE3 的前一請求 | 9 | 27 | 33 | 33 | 33 | 9 | 0 | 0 |
+| `login/finish` | 正確主密語 | 9 | 17 | 23 | 23 | 23 | 8 | 0 | 0 |
+| `login/finish` | 無效 KE3，Worker 回 `401` | 3 | 17 | 18 | 18 | 18 | 3 | 0 | 0 |
+
+40 筆符合冷樣本條件，36 筆超過 10 ms。另有三筆 API 雖為 `first=1`，仍落在非目標版本，保留在 CSV 但未計入。無效 KE3 的第 4 次切換版本時 Wrangler 停在部署錯誤，未當成登入失敗或 CPU 中止。符合冷樣本條件的資料無 CPU 缺值。
+
+## 暖請求
+
+暖請求快速批次完成 330 個瀏覽器操作（各情境 110 次）和 550 筆 API；Tail 只有 150 筆可配對，149 筆符合暖樣本條件，CPU 最大 8 ms。其餘 400 筆沒有逐筆 CPU，單列為缺值。

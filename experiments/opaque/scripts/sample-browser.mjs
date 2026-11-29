@@ -51,12 +51,18 @@ function wrangle(config, ...args) {
   const result = spawnSync(process.execPath, [wrangler, ...args, "--config", config], {
     encoding: "utf8", env: { ...process.env, WRANGLER_SEND_METRICS: "false" }, timeout: 120_000,
   });
-  if (result.status !== 0) throw new MeasurementError(`Wrangler ${args.slice(0, 2).join(" ")} failed`);
+  if (result.status !== 0) {
+    const code = result.stderr?.match(/\[code: (\d+)\]/i)?.[1];
+    const detail = code ? ` (Cloudflare code ${code})` : "";
+    throw new MeasurementError(`Wrangler ${args.slice(0, 2).join(" ")} failed${detail}`);
+  }
   return result.stdout;
 }
 
-function activate(version, config) {
+async function activate(version, config) {
   wrangle(config, "versions", "deploy", `${version}@100`, "--yes");
+  // Let the deployment propagate without sending a request that could warm the new version.
+  await setTimeout(1500);
 }
 
 async function checkLabConfig(config, url) {
@@ -100,14 +106,14 @@ async function sample(page, fixture, scenario, phase, switchVersion, config, spa
   await page.locator("#pause").setChecked(!seed && (coldFinish || spacing > 0));
   await fill(page, "#passphrase", scenario === "wrong-passphrase" ? randomUUID() : fixture.passphrase);
   if (seed) await fill(page, "#note-plaintext", fixture.note);
-  if (phase === "cold-start") activate(switchVersion, config);
+  if (phase === "cold-start") await activate(switchVersion, config);
   try {
     await page.locator(button).click();
     if (!seed && (coldFinish || spacing > 0)) {
       await page.waitForFunction(() => !document.querySelector("#login").disabled
         || !document.querySelector("#send").disabled);
       if (await page.locator("#send").isEnabled()) {
-        if (coldFinish) activate(switchVersion, config);
+        if (coldFinish) await activate(switchVersion, config);
         if (spacing > 0) await setTimeout(spacing);
         await page.locator("#send").click();
       }
