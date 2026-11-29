@@ -28,6 +28,10 @@ npm run dev
 
 在課程內用至少兩個字元搜尋已儲存的提示題、原作答、勘誤與小結。預設只搜尋本課程；選擇「全部課程」可搜尋他課並在結果查看課名。比對同一欄位內的連續文字，英文不分大小寫，中文保留繁簡差異。瀏覽器以獨立的搜尋金鑰建立 Bloom 索引與查詢位置；Worker 篩候選，瀏覽器解密確認命中。雲端可見重複查詢與候選規律。
 
+課程畢業後仍可閱讀、搜尋與匯出，該課卡片會退出「今日複習」；恢復學習沿用原進度和到期時間。「匯出 Markdown」由瀏覽器下載單一明文檔案，收錄這門課已儲存的筆記及已認收卡片。若選「刪除課程」，請在確認視窗核對課名與筆記、卡片數量；可先匯出，確認後無法在 App 內還原。
+
+兩台裝置登入後，App 以可休眠的 WebSocket 接收已提交的變更，再從 D1 讀取最新資料。若底稿過期，編輯頁會保留本機草稿並提供「查看已儲存版本」。重連或回到頁面時也會重新核對 D1。
+
 API 模式由 Worker 轉發。首次使用或更換基底網址時，須先同意才可列模型；已儲存的同意可在 AI 連線設定撤回。如果列模型或送出失敗，可從「查看轉發診斷」取得時間、固定 API 端點、HTTP 狀態及錯誤類型，或切回手動模式。瀏覽器主控台的 `[UtoMind AI]` 記錄同樣只有這些診斷資料。
 
 正式的 `AI_RELAY_ENABLED` 預設為 `false`；只有經授權的 Workers Free 部署通過工單 14 的公網出站驗收後才可設為 `true`。`AI_RELAY_APP_HOSTS` 填入該部署服務本 App 的所有主機名稱（含仍啟用的 `workers.dev` 網址及自訂網域，以逗號分隔，不加通訊協定、路徑或連接埠）；這些名稱不能用作 AI 目的地。保持 `global_fetch_strictly_public`、關閉預覽網址及會記錄轉發資料的日誌與追蹤。測試入口以受控供應商模擬回應，不代表正式出站通過驗收。
@@ -36,7 +40,7 @@ API 模式由 Worker 轉發。首次使用或更換基底網址時，須先同�
 
 ## Cloudflare Workers 部署
 
-正式部署使用 Workers Free 與獨立的 D1。從 `wrangler.toml` 複製一份 `.env.production.wrangler.toml`，將 `DB` 綁定中的資料庫名稱及 ID 改成正式 D1，並依部署主機設定路由。使用自訂網域時，在頂層設定 `workers_dev = false`、`preview_urls = false` 及 `routes = [{ pattern = "app.example.net", custom_domain = true }]`。正式的 Worker Secrets 與設定檔不納入 Git。
+正式部署使用 Workers Free、獨立 D1 與傳遞更新通知的 SQLite-backed Durable Object。從 `wrangler.toml` 複製一份 `.env.production.wrangler.toml`，將 `DB` 綁定中的資料庫名稱及 ID 改成正式 D1，保留 `WORKSPACE_SYNC` 綁定與 Durable Object migration，並設定正式路由。使用自訂網域時，在頂層設定 `workers_dev = false`、`preview_urls = false` 及 `routes = [{ pattern = "app.example.net", custom_domain = true }]`。正式的 Worker Secrets 與設定檔不納入 Git。
 
 ```sh
 npm run build:deploy
@@ -64,7 +68,7 @@ npm run check
 cargo fmt --all --check
 cargo clippy --workspace --target wasm32-unknown-unknown --locked -- -D warnings
 npm run test:install
-npm test
+npm test -- --workers=1
 ```
 
 `npm test` 用 Playwright 啟動兩個本機 Wrangler（預設 `8787`、`8788`），使用獨立的測試 D1。並行跑多個 worktree 時，可用 `UTOMIND_FIXTURE_PORT` 和 `UTOMIND_EDGE_PORT` 分配不同連接埠。瀏覽器往返測試會檢查實際的請求、D1 紀錄，以及 `.artifacts/e2e-*/fixture.log`。
@@ -83,8 +87,8 @@ npm test
 
 筆記以 `data-note-row-id` 和 `data-note-field` 限定定位範圍，再以 `data-content-block-id` 找到區塊。段落、清單項目、表格儲存格的文字元素有 `data-content-text-id`，公式以 `data-content-formula` 標示整個預覽。編輯文字與調整相鄰項目時，保留仍存在的 ID。
 
-經身分驗證後，`GET /api/notes` 列出 `{ notes: [{ id, version }] }`；`GET /api/notes/:id` 讀取 `{ id, version, envelope }`。`PUT /api/notes/:id` 接收 `{ format: 1, nonce, ciphertext, searchIndex }`，其中 `searchIndex` 是 4,096 位小寫十六進位的 Bloom 位元集；舊格式省略索引時以無索引儲存。成功回傳 `{ id, version }`，版本從 1 起算。
+經身分驗證後，`GET /api/notes` 列出 `{ notes: [{ id, version, courseId }] }`；`GET /api/notes/:id` 也回傳 `envelope`、`courseVersion` 及 `courseStatus`。`PUT /api/notes/:id` 接收 `{ format: 1, nonce, ciphertext, searchIndex, courseId, courseVersion, baseVersion }`，`baseVersion` 新增時為 0，編修時為底稿版本。不符最新筆記或課程狀態會回 `409`。`searchIndex` 是可選的 4,096 位小寫十六進位 Bloom 位元集。成功回傳 `{ id, version, courseId }`，版本從 1 起算。
 
-`GET /api/notes/snapshot` 回傳同一 D1 交易中的 `{ notebookGeneration, notes: [{ id, version, envelope }] }`。`await notes.snapshot()` 取得整冊密文；其 `load(id)` 在瀏覽器解密單筆，回傳 `{ id, version, document }`，缺失回傳 `null`，無法解密則拋錯。產卡、AI 建議改寫與重驗都從整冊快照讀取；瀏覽器比對密文內的完成版本與出題指紋，卡片寫入則使用同一快照的 `notebookGeneration`。
+`GET /api/notes/snapshot` 回傳同一 D1 交易中的 `notebookGeneration` 及筆記密文，列表查詢可用 `courseId` 限定課程。產卡、AI 建議改寫與重驗使用整冊快照；瀏覽器解密並核對完成版本、課程版本與出題指紋，送出的卡片寫入包含同一快照的 `notebookGeneration`。真正的來源引用留在卡片密文中。
 
-`POST /api/notes/search` 接收 `{ positions: number[] }`（1 至 128 個整數，每個介於 0 至 16,383），回傳密文候選 `{ notes: [{ id, version, envelope }] }`。查詢位置取自最多 32 組相異的連續雙字元；瀏覽器仍比對完整查詢。搜尋掃描筆記列，回傳筆數不等於 D1 掃描列數。
+`POST /api/notes/search` 接收 `{ positions: number[], courseId?: string }` 並回傳密文候選。`positions` 是 1 至 128 個整數，每個介於 0 至 16,383，取自最多 32 組相異的連續雙字元。瀏覽器仍比對完整查詢；回傳筆數不等於 D1 掃描列數。
