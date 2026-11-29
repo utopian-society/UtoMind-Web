@@ -22,7 +22,7 @@ export interface CardRepository {
   update(
     base: Pick<SavedCard, 'id' | 'contentVersion'>,
     document: CardDocument,
-    options?: Readonly<{ resetScheduleVersion?: number }>,
+    options?: Readonly<{ resetScheduleVersion?: number; notebookGeneration?: number }>,
   ): Promise<CardMetadata>;
   review(schedule: Pick<CardSchedule, 'id' | 'scheduleVersion'>, rating: ReviewRating): Promise<CardSchedule>;
 }
@@ -112,15 +112,19 @@ export function createCardRepository(
       return schedule;
     },
 
-    async update({ id, contentVersion }, document, { resetScheduleVersion } = {}) {
+    async update({ id, contentVersion }, document, { resetScheduleVersion, notebookGeneration } = {}) {
       if (!isUuidV4(id)) throw new Error('Invalid card ID');
       const envelope = await encryptJson(dataKey, `card:${id}`, readCardDocument(document));
       const response = await requestWorkspace(request, `/api/cards/${id}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ baseVersion: contentVersion, envelope, resetScheduleVersion }),
+        body: JSON.stringify({ baseVersion: contentVersion, envelope, resetScheduleVersion, notebookGeneration }),
       });
-      if (response.status === 409) throw new CardChangedError();
+      if (response.status === 409) {
+        const { error } = await response.json();
+        if (error === 'notebook_changed') throw new NotebookChangedError();
+        throw new CardChangedError();
+      }
       if (!response.ok) throw new Error('Could not update card');
       const metadata = readCardMetadata(await response.json());
       if (metadata.id !== id || metadata.contentVersion !== contentVersion + 1) {

@@ -212,11 +212,14 @@ impl CardStore {
         id: &str,
         envelope: &Envelope,
         base_version: u64,
+        notebook_generation: Option<u64>,
         reset_schedule_version: Option<u64>,
         now: u64,
     ) -> Result<Option<CardMetadata>> {
         let envelope = serde_json::to_string(envelope)
             .map_err(|_| Error::RustError("Could not serialize envelope".into()))?;
+        // AI adoption must check the notebook clock in the same write as the card versions.
+        let generation = notebook_generation.map_or(JsValue::NULL, |value| (value as f64).into());
         let statement = if let Some(schedule_version) = reset_schedule_version {
             self.0
                 .prepare(
@@ -224,6 +227,7 @@ impl CardStore {
                          schedule_version = schedule_version + 1, due_at = ?5, last_reviewed_at = NULL,
                          fsrs_stability = NULL, fsrs_difficulty = NULL, fsrs_stability_fast = NULL
                      WHERE id = ?1 AND content_version = ?3 AND schedule_version = ?4
+                       AND (?6 IS NULL OR EXISTS (SELECT 1 FROM notebook_clock WHERE singleton = 1 AND generation = ?6))
                      RETURNING id, due_at, last_reviewed_at, schedule_version, content_version",
                 )
                 .bind(&[
@@ -232,17 +236,36 @@ impl CardStore {
                     (base_version as f64).into(),
                     (schedule_version as f64).into(),
                     (now as f64).into(),
+                    generation,
                 ])?
         } else {
             self.0
                 .prepare(
                     "UPDATE cards SET envelope = ?2, content_version = content_version + 1
                      WHERE id = ?1 AND content_version = ?3
+                       AND (?4 IS NULL OR EXISTS (SELECT 1 FROM notebook_clock WHERE singleton = 1 AND generation = ?4))
                      RETURNING id, due_at, last_reviewed_at, schedule_version, content_version",
                 )
-                .bind(&[id.into(), envelope.into(), (base_version as f64).into()])?
+                .bind(&[
+                    id.into(),
+                    envelope.into(),
+                    (base_version as f64).into(),
+                    generation,
+                ])?
         };
         statement.first(None).await
+    }
+
+    pub async fn notebook_generation_matches(&self, generation: u64) -> Result<bool> {
+        let present: Option<u8> = self
+            .0
+            .prepare(
+                "SELECT 1 AS present FROM notebook_clock WHERE singleton = 1 AND generation = ?1",
+            )
+            .bind(&[(generation as f64).into()])?
+            .first(Some("present"))
+            .await?;
+        Ok(present.is_some())
     }
 
     pub async fn exists(&self, id: &str) -> Result<bool> {

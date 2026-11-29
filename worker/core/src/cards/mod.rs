@@ -20,6 +20,8 @@ const MAX_EDIT_CIPHERTEXT_BYTES: usize = MAX_CARD_WRITE_BYTES
 const MAX_VERSION_DIGITS: usize = MAX_SAFE_JS_INTEGER.ilog10() as usize + 1;
 const MAX_CARD_EDIT_BYTES: usize = MAX_CARD_WRITE_BYTES
     + (MAX_VERSION_DIGITS - 1)
+    + r#","notebookGeneration":"#.len()
+    + MAX_VERSION_DIGITS
     + r#","resetScheduleVersion":"#.len()
     + MAX_VERSION_DIGITS;
 const MAX_REVIEW_BYTES: usize = 256;
@@ -36,6 +38,7 @@ struct Acceptance {
 struct CardEdit {
     base_version: u64,
     envelope: Envelope,
+    notebook_generation: Option<u64>,
     reset_schedule_version: Option<u64>,
 }
 
@@ -107,22 +110,34 @@ pub(crate) async fn route(
         if !edit.envelope.is_supported()
             || !(1..MAX_SAFE_JS_INTEGER).contains(&edit.base_version)
             || edit
+                .notebook_generation
+                .is_some_and(|generation| generation > MAX_SAFE_JS_INTEGER)
+            || edit
                 .reset_schedule_version
                 .is_some_and(|version| version >= MAX_SAFE_JS_INTEGER)
         {
             return Err(Problem::InvalidEnvelope);
         }
-        let card = CardStore::new(env.d1("DB")?)
+        let store = CardStore::new(env.d1("DB")?);
+        if let Some(card) = store
             .update(
                 id,
                 &edit.envelope,
                 edit.base_version,
+                edit.notebook_generation,
                 edit.reset_schedule_version,
                 now(),
             )
             .await?
-            .ok_or(Problem::CardChanged)?;
-        return Ok(Response::from_json(&card)?);
+        {
+            return Ok(Response::from_json(&card)?);
+        }
+        if let Some(generation) = edit.notebook_generation
+            && !store.notebook_generation_matches(generation).await?
+        {
+            return Err(Problem::NotebookChanged);
+        }
+        return Err(Problem::CardChanged);
     }
     if request.method() != Method::Put {
         return Err(Problem::MethodNotAllowed("PUT, PATCH"));
