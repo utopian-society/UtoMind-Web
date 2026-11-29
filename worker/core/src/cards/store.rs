@@ -16,17 +16,25 @@ pub(super) struct CardSchedule {
     schedule_version: u64,
 }
 
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all(serialize = "camelCase"))]
+pub(super) struct CardMetadata {
+    #[serde(flatten)]
+    schedule: CardSchedule,
+    content_version: u64,
+}
+
 #[derive(Deserialize)]
 struct CardRow {
     #[serde(flatten)]
-    schedule: CardSchedule,
+    metadata: CardMetadata,
     envelope: String,
 }
 
 #[derive(Serialize)]
 pub(super) struct StoredCard {
     #[serde(flatten)]
-    schedule: CardSchedule,
+    metadata: CardMetadata,
     envelope: Envelope,
 }
 
@@ -75,7 +83,7 @@ fn read_cards(result: &D1Result) -> Result<Vec<StoredCard>> {
             let envelope = serde_json::from_str(&row.envelope)
                 .map_err(|_| Error::RustError("Invalid stored card envelope".into()))?;
             Ok(StoredCard {
-                schedule: row.schedule,
+                metadata: row.metadata,
                 envelope,
             })
         })
@@ -91,7 +99,7 @@ impl CardStore {
         let result = self
             .0
             .prepare(
-                "SELECT id, due_at, last_reviewed_at, schedule_version, envelope
+                "SELECT id, due_at, last_reviewed_at, schedule_version, content_version, envelope
                  FROM cards ORDER BY rowid DESC",
             )
             .all()
@@ -105,7 +113,7 @@ impl CardStore {
             .batch(vec![
                 self.0
                     .prepare(
-                        "SELECT id, due_at, last_reviewed_at, schedule_version, envelope
+                        "SELECT id, due_at, last_reviewed_at, schedule_version, content_version, envelope
                          FROM cards WHERE due_at <= ?1 ORDER BY due_at, id",
                     )
                     .bind(&[(now as f64).into()])?,
@@ -197,6 +205,44 @@ impl CardStore {
             ])?
             .first(None)
             .await
+    }
+
+    pub async fn update(
+        &self,
+        id: &str,
+        envelope: &Envelope,
+        base_version: u64,
+        reset_schedule_version: Option<u64>,
+        now: u64,
+    ) -> Result<Option<CardMetadata>> {
+        let envelope = serde_json::to_string(envelope)
+            .map_err(|_| Error::RustError("Could not serialize envelope".into()))?;
+        let statement = if let Some(schedule_version) = reset_schedule_version {
+            self.0
+                .prepare(
+                    "UPDATE cards SET envelope = ?2, content_version = content_version + 1,
+                         schedule_version = schedule_version + 1, due_at = ?5, last_reviewed_at = NULL,
+                         fsrs_stability = NULL, fsrs_difficulty = NULL, fsrs_stability_fast = NULL
+                     WHERE id = ?1 AND content_version = ?3 AND schedule_version = ?4
+                     RETURNING id, due_at, last_reviewed_at, schedule_version, content_version",
+                )
+                .bind(&[
+                    id.into(),
+                    envelope.into(),
+                    (base_version as f64).into(),
+                    (schedule_version as f64).into(),
+                    (now as f64).into(),
+                ])?
+        } else {
+            self.0
+                .prepare(
+                    "UPDATE cards SET envelope = ?2, content_version = content_version + 1
+                     WHERE id = ?1 AND content_version = ?3
+                     RETURNING id, due_at, last_reviewed_at, schedule_version, content_version",
+                )
+                .bind(&[id.into(), envelope.into(), (base_version as f64).into()])?
+        };
+        statement.first(None).await
     }
 
     pub async fn exists(&self, id: &str) -> Result<bool> {

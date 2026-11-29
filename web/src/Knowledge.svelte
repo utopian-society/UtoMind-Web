@@ -85,13 +85,13 @@
 </script>
 
 {#if active}
-  <NoteEditor initial={active} save={notes.save} onclose={closeNote}>
+  <NoteEditor initial={active} save={notes.save} remove={notes.remove} onclose={closeNote}>
     {#snippet cardGeneration(id: string)}
       {#if cards}<CardGeneration {notes} {cards} {aiSettings} noteId={id} />{/if}
     {/snippet}
   </NoteEditor>
 {:else if cardView === 'library' && cards}
-  <CardLibrary {cards} onclose={closeCardView} />
+  <CardLibrary {notes} {cards} onclose={closeCardView} />
 {:else if cardView === 'review' && cards}
   <TodayReview {cards} onclose={closeCardView} />
 {:else}

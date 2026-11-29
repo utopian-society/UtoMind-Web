@@ -114,13 +114,14 @@ impl NoteStore {
         id: &str,
         envelope: &Envelope,
         search_index: Option<&str>,
-    ) -> Result<NoteVersion> {
+    ) -> Result<Option<NoteVersion>> {
         let envelope = serde_json::to_string(envelope)
             .map_err(|_| Error::RustError("Could not serialize envelope".into()))?;
 
         self.0
             .prepare(
-                "INSERT INTO notes (id, version, envelope, search_index) VALUES (?1, 1, ?2, ?3)
+                "INSERT INTO notes (id, version, envelope, search_index)
+                 SELECT ?1, 1, ?2, ?3 WHERE NOT EXISTS (SELECT 1 FROM deleted_note_ids WHERE id = ?1)
                  ON CONFLICT(id) DO UPDATE SET version = notes.version + 1,
                      envelope = excluded.envelope, search_index = excluded.search_index
                  RETURNING id, version",
@@ -131,7 +132,16 @@ impl NoteStore {
                 search_index.map_or(JsValue::NULL, Into::into),
             ])?
             .first(None)
-            .await?
-            .ok_or_else(|| Error::RustError("Save did not return a version".into()))
+            .await
+    }
+
+    pub async fn remove(&self, id: &str, base_version: u64) -> Result<bool> {
+        let removed: Option<String> = self
+            .0
+            .prepare("DELETE FROM notes WHERE id = ?1 AND version = ?2 RETURNING id")
+            .bind(&[id.into(), (base_version as f64).into()])?
+            .first(Some("id"))
+            .await?;
+        Ok(removed.is_some())
     }
 }

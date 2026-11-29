@@ -12,7 +12,7 @@ use worker::{Env, Method, Request, Response};
 const CARDS_PATH: &str = "/api/cards";
 const DUE_PATH: &str = "/api/cards/due";
 const CARD_PREFIX: &str = "/api/cards/";
-const MAX_ACCEPTANCE_BYTES: usize = 256 * 1024;
+const MAX_CARD_WRITE_BYTES: usize = 256 * 1024;
 const MAX_REVIEW_BYTES: usize = 256;
 
 #[derive(Deserialize)]
@@ -20,6 +20,14 @@ const MAX_REVIEW_BYTES: usize = 256;
 struct Acceptance {
     envelope: Envelope,
     notebook_generation: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CardEdit {
+    base_version: u64,
+    envelope: Envelope,
+    reset_schedule_version: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -81,12 +89,35 @@ pub(crate) async fn route(
         return Err(Problem::NotFound);
     }
     let id = suffix;
+    if request.method() == Method::Patch {
+        let edit: CardEdit =
+            read_json(&mut request, MAX_CARD_WRITE_BYTES, Problem::InvalidEnvelope).await?;
+        if !edit.envelope.is_supported()
+            || !(1..MAX_SAFE_JS_INTEGER).contains(&edit.base_version)
+            || edit
+                .reset_schedule_version
+                .is_some_and(|version| version >= MAX_SAFE_JS_INTEGER)
+        {
+            return Err(Problem::InvalidEnvelope);
+        }
+        let card = CardStore::new(env.d1("DB")?)
+            .update(
+                id,
+                &edit.envelope,
+                edit.base_version,
+                edit.reset_schedule_version,
+                now(),
+            )
+            .await?
+            .ok_or(Problem::CardChanged)?;
+        return Ok(Response::from_json(&card)?);
+    }
     if request.method() != Method::Put {
-        return Err(Problem::MethodNotAllowed("PUT"));
+        return Err(Problem::MethodNotAllowed("PUT, PATCH"));
     }
 
     let acceptance: Acceptance =
-        read_json(&mut request, MAX_ACCEPTANCE_BYTES, Problem::InvalidEnvelope).await?;
+        read_json(&mut request, MAX_CARD_WRITE_BYTES, Problem::InvalidEnvelope).await?;
     if !acceptance.envelope.is_supported() || acceptance.notebook_generation > MAX_SAFE_JS_INTEGER {
         return Err(Problem::InvalidEnvelope);
     }
