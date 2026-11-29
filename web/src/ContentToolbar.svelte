@@ -1,15 +1,16 @@
 <script lang="ts">
-  import type { ContentBlockType } from './lib/structured-content';
+  import LatexPalette from './LatexPalette.svelte';
+  import type { ContentInsertion } from './lib/content-editor';
 
   let { target, oninsert }: {
     target: string;
-    oninsert: (type: ContentBlockType) => void;
+    oninsert: (insertion: ContentInsertion) => void;
   } = $props();
 </script>
 
 <div class="toolbar" role="group" aria-label="內容工具列">
   <button type="button" class="secondary-button" onclick={() => oninsert('paragraph')}>新增段落</button>
-  <button type="button" class="secondary-button" onclick={() => oninsert('formula')}>插入 LaTeX</button>
+  <LatexPalette onpick={oninsert} onblank={() => oninsert('formula')} />
   <button type="button" class="secondary-button" onclick={() => oninsert('list')}>插入清單</button>
   <button type="button" class="secondary-button" onclick={() => oninsert('table')}>插入表格</button>
   <span>插入至：{target}</span>

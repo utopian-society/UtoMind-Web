@@ -19,18 +19,22 @@ export function registerCardRewrites() {
       { front: originalFront, sources: ['summary'] },
       { front: '未受小結變動影響的卡', sources: [rowId] },
     ]);
-    const originalEnvelope = (await accepted).request().postDataJSON().envelope;
+    const { courseId, envelope: originalEnvelope } = (await accepted).request().postDataJSON();
     const path = `/api/cards/${id}`;
     const headers = ownerAt(now);
     const rated = await page.request.post(`${path}/review`, { headers, data: { contentVersion: 1, scheduleVersion: 0, rating: 'good' } });
     expect(rated.ok()).toBe(true);
     const schedule = await rated.json();
 
+    await page.getByRole('button', { name: '闔書回想', exact: true }).click();
     const recall = page.getByRole('textbox', { name: '回想作答', exact: true });
     await recall.fill('3 × 4 = 15');
+    await page.getByRole('button', { name: '確認作答' }).click();
+    await recall.focus();
     await recall.evaluate((input: HTMLTextAreaElement) => input.setSelectionRange(8, 10));
     await page.getByRole('button', { name: '標記所選字詞' }).click();
     await page.getByRole('textbox', { name: '更正文字' }).fill('12');
+    await page.getByRole('button', { name: '確認核對' }).click();
     await page.getByRole('textbox', { name: '全篇小結' }).fill('三組各四個，一起是十二。');
     const close = page.getByRole('button', { name: /返回筆記列表/ });
     const library = page.getByRole('button', { name: '卡庫' });
@@ -78,7 +82,7 @@ export function registerCardRewrites() {
     await expect(suggestion).toHaveCount(0);
     expect(cardWrites).toEqual([]);
     const stored = await page.request.get('/api/cards', { headers });
-    expect((await stored.json()).cards).toContainEqual({ ...schedule, contentVersion: 1, envelope: originalEnvelope });
+    expect((await stored.json()).cards).toContainEqual({ ...schedule, courseId, contentVersion: 1, envelope: originalEnvelope });
 
     await openRewrite.click();
     const nextRequest = await promptRequestId(page);
@@ -96,7 +100,7 @@ export function registerCardRewrites() {
     const adopting = watchCardEdit(page, id);
     await suggestion.getByRole('button', { name: '採用改寫' }).click();
     const result = await adopting;
-    expect(await result.json()).toEqual({ ...schedule, contentVersion: 2 });
+    expect(await result.json()).toEqual({ ...schedule, courseId, contentVersion: 2 });
     await expect(card.getByText('十二，因為是三組四個。', { exact: true })).toBeVisible();
     await expect(reminder).toHaveCount(0);
     const body = result.request().postDataJSON();
@@ -142,6 +146,7 @@ export function registerCardRewrites() {
         const route = await held;
         try {
           if (changedNote === '來源筆記的空白列') {
+            await device.getByRole('button', { name: '寫提示題', exact: true }).click();
             await device.getByRole('button', { name: '新增筆記列' }).click();
             await expect(device.getByRole('status')).toHaveText(/^已儲存 · 版本 \d+$/);
           } else {
@@ -183,7 +188,7 @@ export function registerCardRewrites() {
     await page.context().setExtraHTTPHeaders(fixtureTime(now));
     const accepted = watchAcceptance(page, 201);
     const [id] = await acceptCards(page, requestId, [{ front: '需要比對版本的卡片', sources: ['summary'] }]);
-    const { notebookGeneration: previousGeneration, envelope } = (await accepted).request().postDataJSON();
+    const { notebookGeneration: previousGeneration, envelope, courseId } = (await accepted).request().postDataJSON();
     const path = `/api/cards/${id}`;
     const readCard = async () => {
       const response = await page.request.get('/api/cards', { headers });
@@ -207,17 +212,17 @@ export function registerCardRewrites() {
     const staleReview = await page.request.patch(path, { headers, data: { ...edit, resetScheduleVersion: 0 } });
     expect(staleReview.status()).toBe(409);
     expect(await staleReview.json()).toEqual({ error: 'card_changed' });
-    expect(await readCard()).toEqual({ ...schedule, contentVersion: 1, envelope });
+    expect(await readCard()).toEqual({ ...schedule, courseId, contentVersion: 1, envelope });
 
     const kept = await page.request.patch(path, { headers, data: edit });
     expect(kept.status()).toBe(200);
-    expect(await kept.json()).toEqual({ ...schedule, contentVersion: 2 });
+    expect(await kept.json()).toEqual({ ...schedule, courseId, contentVersion: 2 });
     const staleCard = await page.request.patch(path, { headers, data: { ...edit, resetScheduleVersion: 1 } });
     expect(staleCard.status()).toBe(409);
     expect(await staleCard.json()).toEqual({ error: 'card_changed' });
     const reset = await page.request.patch(path, { headers, data: { ...edit, baseVersion: 2, resetScheduleVersion: 1 } });
     expect(reset.status()).toBe(200);
-    expect(await readCard()).toEqual({ id, contentVersion: 3, scheduleVersion: 2, lastReviewedAt: null, dueAt: now, envelope });
+    expect(await readCard()).toEqual({ id, courseId, contentVersion: 3, scheduleVersion: 2, lastReviewedAt: null, dueAt: now, envelope });
   });
 }
 
@@ -292,7 +297,7 @@ export function registerApiCardRewrites() {
       const adopting = watchCardEdit(page, id);
       await suggestion.getByRole('button', { name: '採用改寫' }).click();
       const updated = await adopting;
-      expect(await updated.json()).toEqual({ id, contentVersion: 2, scheduleVersion: 2, lastReviewedAt: null, dueAt: now });
+      expect(await updated.json()).toMatchObject({ id, contentVersion: 2, scheduleVersion: 2, lastReviewedAt: null, dueAt: now });
       await expect(card.getByText('可首次複習')).toBeVisible();
       await expect(card.getByText('卡片更新提醒', { exact: true })).toHaveCount(0);
       const exposed = workspace.map((request) => `${request.url()}\n${request.postData() ?? ''}`).join('\n');

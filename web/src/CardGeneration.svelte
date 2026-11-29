@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy, untrack } from 'svelte';
   import AiConnectionSettings from './AiConnectionSettings.svelte';
+  import AiErrorMessage from './AiErrorMessage.svelte';
   import CardEditor from './CardEditor.svelte';
   import CardSourceEditor from './CardSourceEditor.svelte';
   import SavedCardEditor from './SavedCardEditor.svelte';
@@ -12,7 +13,7 @@
   } from './lib/card-generation';
   import { CardAlreadyExistsError, CardChangedError, NotebookChangedError, type CardRepository, type SavedCard } from './lib/cards';
   import type { NoteRepository } from './lib/notes';
-  import { AiServiceError, InvalidAiResponseError, requestAiCompletion, type AiSettings } from './lib/openai-client';
+  import { AiServiceError, requestAiCompletion, type AiSettings } from './lib/openai-client';
 
   type Rewrite = Readonly<{
     card: SavedCard;
@@ -39,7 +40,7 @@
   let sourceStale = $state(false);
   let busy = $state(false);
   let notice = $state('');
-  let error = $state('');
+  let error = $state<string | AiServiceError>('');
   const lifetime = new AbortController();
   onDestroy(() => lifetime.abort());
 
@@ -111,11 +112,11 @@
   function showReplyError(failure: unknown) {
     if (lifetime.signal.aborted) return;
     if (failure instanceof StaleCardSourceError) staleSource();
-    else if (failure instanceof InvalidCardReplyError || failure instanceof InvalidAiResponseError) {
+    else if (failure instanceof InvalidCardReplyError) {
       error = apiMode
         ? 'AI 回覆的格式或來源引用不符合要求。請重試或改用手動模式。'
         : 'AI 回覆的格式或來源引用不符合要求。請貼上這次提示詞的完整回覆。';
-    } else if (failure instanceof AiServiceError) error = failure.message;
+    } else if (failure instanceof AiServiceError) error = failure;
     else error = '無法核對來源筆記，請重試。';
   }
 
@@ -185,7 +186,7 @@
     error = '';
     try {
       const document = await buildCardDocument(candidate, source);
-      await commitWithCardSource(notes, source, (generation) => cards.create(candidate.id, document, generation));
+      await commitWithCardSource(notes, source, (generation, courseId) => cards.create(candidate.id, document, generation, courseId));
       skip(candidate.id);
       notice = '卡片已認收，可到卡庫查看。';
     } catch (failure) {
@@ -259,7 +260,7 @@
       <button type="button" class="secondary-button" onclick={evaluate} disabled={busy || sourceStale || !reply.trim()}>驗證 AI 回覆</button>
     {/if}
   {/if}
-  {#if error}<p role="alert">{error}</p>{/if}
+  <AiErrorMessage {error} />
   {#if notice}<p aria-live="polite">{notice}</p>{/if}
   {#if rewrite}
     {#if replacement}
@@ -311,5 +312,4 @@
   .modes { display: flex; gap: 0.5rem; }
   .modes [aria-pressed='true'] { background: var(--green-soft); color: var(--green-ink); }
   .actions { display: flex; justify-content: flex-end; gap: 0.5rem; margin-top: 0.65rem; }
-  [role='alert'] { color: var(--coral-ink); }
 </style>

@@ -2,6 +2,7 @@ mod review;
 mod store;
 
 use crate::VerifiedOwner;
+use crate::courses::{COURSE_ID_WRITE_BYTES, course_filter};
 use crate::http::{ApiResult, Envelope, MAX_SAFE_JS_INTEGER, Problem, is_uuid_v4, read_json};
 use review::Rating;
 use serde::Deserialize;
@@ -13,6 +14,7 @@ const CARDS_PATH: &str = "/api/cards";
 const DUE_PATH: &str = "/api/cards/due";
 const CARD_PREFIX: &str = "/api/cards/";
 const MAX_CARD_WRITE_BYTES: usize = 256 * 1024;
+const MAX_CARD_ACCEPT_BYTES: usize = MAX_CARD_WRITE_BYTES + COURSE_ID_WRITE_BYTES;
 // Preserve the maximum ciphertext of a minimal PATCH as CAS metadata grows.
 const MAX_EDIT_CIPHERTEXT_BYTES: usize = MAX_CARD_WRITE_BYTES
     - r#"{"baseVersion":1,"envelope":{"format":1,"nonce":"AAAAAAAAAAAAAAAA","ciphertext":""}}"#
@@ -31,6 +33,7 @@ const MAX_REVIEW_BYTES: usize = 256;
 struct Acceptance {
     envelope: Envelope,
     notebook_generation: u64,
+    course_id: String,
 }
 
 #[derive(Deserialize)]
@@ -65,7 +68,10 @@ pub(crate) async fn route(
         if request.method() != Method::Get {
             return Err(Problem::MethodNotAllowed("GET"));
         }
-        let cards = CardStore::new(env.d1("DB")?).list().await?;
+        let course_id = course_filter(&request)?;
+        let cards = CardStore::new(env.d1("DB")?)
+            .list(course_id.as_deref())
+            .await?;
         return Ok(Response::from_json(&json!({ "cards": cards }))?);
     }
     if path == DUE_PATH {
@@ -136,15 +142,23 @@ pub(crate) async fn route(
         return Err(Problem::MethodNotAllowed("PUT, PATCH"));
     }
 
-    let acceptance: Acceptance =
-        read_json(&mut request, MAX_CARD_WRITE_BYTES, Problem::InvalidEnvelope).await?;
+    let acceptance: Acceptance = read_json(
+        &mut request,
+        MAX_CARD_ACCEPT_BYTES,
+        Problem::InvalidEnvelope,
+    )
+    .await?;
     if !acceptance.envelope.is_supported() || acceptance.notebook_generation > MAX_SAFE_JS_INTEGER {
         return Err(Problem::InvalidEnvelope);
+    }
+    if !is_uuid_v4(&acceptance.course_id) {
+        return Err(Problem::InvalidCourse);
     }
     let store = CardStore::new(env.d1("DB")?);
     if let Some(card) = store
         .insert(
             id,
+            &acceptance.course_id,
             &acceptance.envelope,
             acceptance.notebook_generation,
             now(),
@@ -156,5 +170,11 @@ pub(crate) async fn route(
     if store.exists(id).await? {
         return Err(Problem::CardAlreadyExists);
     }
-    Err(Problem::NotebookChanged)
+    if !store
+        .notebook_generation_matches(acceptance.notebook_generation)
+        .await?
+    {
+        return Err(Problem::NotebookChanged);
+    }
+    Err(Problem::CourseChanged)
 }

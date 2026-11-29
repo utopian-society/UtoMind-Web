@@ -2,8 +2,8 @@
   import ContentField from './ContentField.svelte';
   import ContentToolbar from './ContentToolbar.svelte';
   import type { CardSides } from './lib/card-content';
-  import { insertContentBlock } from './lib/content-editor';
-  import type { ContentBlockType, StructuredContent } from './lib/structured-content';
+  import { insertContentBlock, type ContentInsertion } from './lib/content-editor';
+  import type { StructuredContent } from './lib/structured-content';
 
   let { value, onedit }: { value: CardSides; onedit: (next: CardSides) => void } = $props();
   const sides = ['front', 'back'] as const;
@@ -17,9 +17,10 @@
     onedit({ front: value.front, back: value.back, [side]: content });
   }
 
-  function insertBlock(type: ContentBlockType) {
+  function insertBlock(insertion: ContentInsertion) {
     const { side, blockId } = target;
-    void insertContentBlock(editor, value[side], blockId, type, (next) => editSide(side, next));
+    const field = editor.querySelector<HTMLElement>(`[data-card-side="${side}"]`);
+    if (field) void insertContentBlock(field, value[side], blockId, insertion, (next) => editSide(side, next));
   }
 </script>
 
@@ -29,12 +30,14 @@
   {/if}
   <div class="sides">
     {#each sides as side}
-      <ContentField
-        label={labels[side]}
-        content={value[side]}
-        onedit={editing ? (next) => editSide(side, next) : undefined}
-        onactivate={(blockId) => target = { side, blockId }}
-      />
+      <div data-card-side={side}>
+        <ContentField
+          label={labels[side]}
+          content={value[side]}
+          onedit={editing ? (next) => editSide(side, next) : undefined}
+          onactivate={(blockId) => target = { side, blockId }}
+        />
+      </div>
     {/each}
   </div>
   <button type="button" class="secondary-button" onclick={() => editing = !editing}>

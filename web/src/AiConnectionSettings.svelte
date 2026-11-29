@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onDestroy, onMount, type Snippet } from 'svelte';
+  import AiErrorMessage from './AiErrorMessage.svelte';
   import { AiSettingsChangedError, type AiSettingsRepository, type SavedAiSettings } from './lib/ai-settings';
   import { AiServiceError, listAiModels, type AiSettings } from './lib/openai-client';
 
@@ -15,7 +16,7 @@
   let models = $state.raw<string[]>([]);
   let ready = $state(false);
   let operation = $state<'load' | 'list' | 'save' | null>('load');
-  let error = $state('');
+  let error = $state<string | AiServiceError>('');
   let notice = $state('');
 
   const locked = $derived(disabled || operation !== null);
@@ -63,7 +64,7 @@
       if (models.length === 0) notice = '此服務沒有可選模型，可改用手動模式。';
     } catch (failure) {
       if (!lifetime.signal.aborted) {
-        error = failure instanceof AiServiceError ? failure.message : '無法列出模型，請重試或改用手動模式。';
+        error = failure instanceof AiServiceError ? failure : '無法列出模型，請重試或改用手動模式。';
       }
     } finally {
       operation = null;
@@ -83,7 +84,7 @@
       if (failure instanceof AiSettingsChangedError) {
         error = '另一台裝置已更新 AI 設定，請重新讀取後再修改。';
       } else {
-        error = failure instanceof AiServiceError ? failure.message : '無法儲存 AI 設定，請重試。';
+        error = failure instanceof AiServiceError ? failure : '無法儲存 AI 設定，請重試。';
       }
     } finally {
       operation = null;
@@ -121,7 +122,7 @@
 {/if}
 {#if operation === 'load'}<p aria-live="polite">正在讀取已儲存的 AI 設定…</p>{/if}
 {#if operation === 'list'}<p aria-live="polite">正在從所選服務讀取模型…</p>{/if}
-{#if error}<p role="alert">{error}</p>{/if}
+<AiErrorMessage {error} />
 {#if notice}<p aria-live="polite">{notice}</p>{/if}
 {@render children(usable)}
 
@@ -130,5 +131,4 @@
   label { display: grid; gap: 0.35rem; }
   input, select { min-width: 0; padding: 0.55rem 0.65rem; color: var(--ink); background: #fffaf1; border: 1px solid var(--edge); border-radius: 0.5rem; font: inherit; }
   p { margin: 0; }
-  [role='alert'] { color: var(--coral-ink); }
 </style>

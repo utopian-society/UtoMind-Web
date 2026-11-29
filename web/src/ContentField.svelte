@@ -6,9 +6,10 @@
     type ContentTable, type StructuredContent,
   } from './lib/structured-content';
 
-  let { label, content, onedit, onactivate, onmark }: {
+  let { label, content, placeholder, onedit, onactivate, onmark }: {
     label: string;
     content: StructuredContent;
+    placeholder?: string;
     onedit?: (next: StructuredContent) => void;
     onactivate?: (blockId: string) => void;
     onmark?: (selection: ContentSelection) => void;
@@ -77,11 +78,13 @@
   }
 </script>
 
-{#snippet textEditor(name: string, value: string, oninput: (text: string) => void, textId?: string)}
+{#snippet textEditor(name: string, value: string, oninput: (text: string) => void, textId?: string, hint?: string)}
   <textarea
     data-content-text-id={textId}
     aria-label={name}
+    placeholder={hint}
     {value}
+    readonly={!onedit}
     onfocus={(event) => {
       if (!onmark) return;
       selectionInput = textId ? event.currentTarget : undefined;
@@ -96,8 +99,9 @@
   {#each content as block, index (block.id)}
     <div class="content-block" data-content-block-id={block.id} data-content-block-type={block.type} onfocusin={() => onactivate?.(block.id)}>
       {#if block.type === 'paragraph'}
-        {#if onedit}
-          {@render textEditor(index === 0 ? label : `${label} · 段落 ${index + 1}`, block.text, (text) => replaceBlock({ ...block, text }), block.id)}
+        {#if onedit || onmark}
+          {@render textEditor(index === 0 ? label : `${label} · 段落 ${index + 1}`, block.text,
+            (text) => replaceBlock({ ...block, text }), block.id, index === 0 ? placeholder : undefined)}
         {:else}
           <p class="content-text" data-content-text-id={block.id}>{block.text}</p>
         {/if}
@@ -121,12 +125,12 @@
         <ul aria-label={`${label} · 清單 ${index + 1}`}>
           {#each block.items as item, itemIndex (item.id)}
             <li>
-              {#if onedit}
+              {#if onedit || onmark}
                 <div class="list-item-editor">
                   {@render textEditor(`清單項目 ${itemIndex + 1}`, item.text, (text) => replaceBlock({
                     ...block, items: block.items.map((entry) => entry.id === item.id ? { ...entry, text } : entry),
                   }), item.id)}
-                  {#if block.items.length > 1}
+                  {#if onedit && block.items.length > 1}
                     <button
                       type="button"
                       class="edit-control"
@@ -152,7 +156,7 @@
                 <tr>
                   {#each row as cell, columnIndex (cell.id)}
                     <td>
-                      {#if onedit}
+                      {#if onedit || onmark}
                         {@render textEditor(`第 ${rowIndex + 1} 列第 ${columnIndex + 1} 欄`, cell.text, (text) => editCell(block, rowIndex, cell.id, text), cell.id)}
                       {:else}
                         <span class="content-text" data-content-text-id={cell.id}>{cell.text}</span>
@@ -201,7 +205,7 @@
 
 <style>
   .content-field { display: grid; align-content: start; gap: 0.6rem; min-width: 0; }
-  .content-label { color: var(--ink); font-size: 0.95rem; font-weight: 650; }
+  .content-label { display: var(--content-label-display, block); color: var(--ink); font-size: 0.95rem; font-weight: 650; }
   .content-block { display: grid; gap: 0.4rem; min-width: 0; }
   .content-block:not([data-content-block-type='paragraph']) {
     padding: 0.6rem;
@@ -229,7 +233,7 @@
     padding: 0.7rem;
     color: var(--ink);
     background: var(--content-input-background, #fffaf1);
-    border: 1px solid var(--edge);
+    border: 1px solid var(--content-input-edge, var(--edge));
     border-radius: 0.5rem;
     line-height: 1.55;
   }

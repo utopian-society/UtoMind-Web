@@ -37,7 +37,7 @@ export function registerTodayReview() {
       await expect(page.getByText('此候選仍留在原分頁', { exact: true })).toBeVisible();
 
       const body = response.request().postDataJSON();
-      expect(Object.keys(body).sort()).toEqual(['envelope', 'notebookGeneration']);
+      expect(Object.keys(body).sort()).toEqual(['courseId', 'envelope', 'notebookGeneration']);
       expect(Object.keys(body.envelope).sort()).toEqual(['ciphertext', 'format', 'nonce']);
       const write = response.request().url() + response.request().postData();
       for (const privateValue of [noteId, rowId, answer, 'summary', requestId]) expect(write).not.toContain(privateValue);
@@ -109,9 +109,9 @@ export function registerTodayReview() {
       });
       expect(stale.status()).toBe(409);
       const due = await other.request.get(duePath, { headers: ownerAt(dueAt) });
-      expect((await due.json()).cards).toContainEqual({ ...firstReview, contentVersion: 1, envelope: body.envelope });
+      expect((await due.json()).cards).toContainEqual({ ...firstReview, courseId: body.courseId, contentVersion: 1, envelope: body.envelope });
       const overdue = await other.request.get(duePath, { headers: ownerAt(dueAt + 86_400_000) });
-      expect((await overdue.json()).cards).toContainEqual({ ...firstReview, contentVersion: 1, envelope: body.envelope });
+      expect((await overdue.json()).cards).toContainEqual({ ...firstReview, courseId: body.courseId, contentVersion: 1, envelope: body.envelope });
 
       const ratings = await Promise.all([
         page.request.post(reviewPath, { headers: ownerAt(dueAt), data: { contentVersion: 1, scheduleVersion: 1, rating: 'hard' } }),
@@ -121,7 +121,7 @@ export function registerTodayReview() {
       const accepted = await ratings.find((response) => response.ok())!.json();
       expect(accepted).toMatchObject({ id: metadata.id, scheduleVersion: 2, lastReviewedAt: dueAt });
       const reloaded = await other.request.get('/api/cards', { headers: ownerAt(dueAt) });
-      expect((await reloaded.json()).cards).toContainEqual({ ...accepted, contentVersion: 1, envelope: body.envelope });
+      expect((await reloaded.json()).cards).toContainEqual({ ...accepted, courseId: body.courseId, contentVersion: 1, envelope: body.envelope });
     } finally {
       await other.close();
     }

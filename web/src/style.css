@@ -24,6 +24,8 @@ button { cursor: pointer; }
 .site-header-inner, .page { width: min(calc(100% - 4rem), 65rem); margin-inline: auto; }
 .site-header-inner { display: flex; align-items: center; justify-content: space-between; min-height: 4.25rem; }
 .site-caption { font-size: 0.85rem; color: var(--muted); }
+.source-offer { padding: 1rem 2rem 2rem; text-align: center; font-size: 0.85rem; }
+.source-offer a { color: var(--muted); }
 
 .wordmark {
   display: inline-flex;

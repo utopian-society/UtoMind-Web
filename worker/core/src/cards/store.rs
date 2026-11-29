@@ -23,6 +23,7 @@ pub(super) struct CardMetadata {
     #[serde(flatten)]
     schedule: CardSchedule,
     content_version: u64,
+    course_id: String,
 }
 
 #[derive(Deserialize)]
@@ -96,15 +97,19 @@ impl CardStore {
         Self(database)
     }
 
-    pub async fn list(&self) -> Result<Vec<StoredCard>> {
-        let result = self
-            .0
-            .prepare(
-                "SELECT id, due_at, last_reviewed_at, schedule_version, content_version, envelope
-                 FROM cards ORDER BY rowid DESC",
+    pub async fn list(&self, course_id: Option<&str>) -> Result<Vec<StoredCard>> {
+        let statement = if let Some(course_id) = course_id {
+            self.0.prepare(
+                "SELECT id, due_at, last_reviewed_at, schedule_version, content_version, course_id, envelope
+                 FROM cards WHERE course_id = ?1 ORDER BY rowid DESC",
+            ).bind(&[course_id.into()])?
+        } else {
+            self.0.prepare(
+                "SELECT id, due_at, last_reviewed_at, schedule_version, content_version, course_id, envelope
+                 FROM cards WHERE course_id IS NOT NULL ORDER BY rowid DESC",
             )
-            .all()
-            .await?;
+        };
+        let result = statement.all().await?;
         read_cards(&result)
     }
 
@@ -114,12 +119,12 @@ impl CardStore {
             .batch(vec![
                 self.0
                     .prepare(
-                        "SELECT id, due_at, last_reviewed_at, schedule_version, content_version, envelope
-                         FROM cards WHERE due_at <= ?1 ORDER BY due_at, id",
+                        "SELECT id, due_at, last_reviewed_at, schedule_version, content_version, course_id, envelope
+                         FROM cards WHERE due_at <= ?1 AND course_id IS NOT NULL ORDER BY due_at, id",
                     )
                     .bind(&[(now as f64).into()])?,
                 self.0
-                    .prepare("SELECT due_at FROM cards WHERE due_at > ?1 ORDER BY due_at LIMIT 1")
+                    .prepare("SELECT due_at FROM cards WHERE due_at > ?1 AND course_id IS NOT NULL ORDER BY due_at LIMIT 1")
                     .bind(&[(now as f64).into()])?,
             ])
             .await?;
@@ -136,17 +141,20 @@ impl CardStore {
     pub async fn insert(
         &self,
         id: &str,
+        course_id: &str,
         envelope: &Envelope,
         notebook_generation: u64,
         now: u64,
     ) -> Result<Option<CardSchedule>> {
         let envelope = serde_json::to_string(envelope)
             .map_err(|_| Error::RustError("Could not serialize envelope".into()))?;
-        // Keep the generation check and insertion in the same statement. No source ID is bound.
+        // The browser verifies the source and its course from one notebook snapshot.
+        // Bind only the generation and course ID so the source ID stays encrypted.
         self.0
             .prepare(
-                "INSERT INTO cards (id, envelope, due_at)
-                 SELECT ?1, ?2, ?3 FROM notebook_clock WHERE singleton = 1 AND generation = ?4
+                "INSERT INTO cards (id, envelope, due_at, course_id)
+                 SELECT ?1, ?2, ?3, courses.id FROM notebook_clock CROSS JOIN courses
+                 WHERE singleton = 1 AND generation = ?4 AND courses.id = ?5 AND courses.status = 'active'
                  ON CONFLICT(id) DO NOTHING
                  RETURNING id, due_at, last_reviewed_at, schedule_version",
             )
@@ -155,6 +163,7 @@ impl CardStore {
                 envelope.into(),
                 (now as f64).into(),
                 (notebook_generation as f64).into(),
+                course_id.into(),
             ])?
             .first(None)
             .await
@@ -176,7 +185,8 @@ impl CardStore {
             .0
             .prepare(
                 "SELECT last_reviewed_at, fsrs_stability, fsrs_difficulty, fsrs_stability_fast
-                 FROM cards WHERE id = ?1 AND content_version = ?2 AND schedule_version = ?3 AND due_at <= ?4",
+                  FROM cards WHERE id = ?1 AND content_version = ?2 AND schedule_version = ?3 AND due_at <= ?4
+                    AND course_id IS NOT NULL",
             )
             .bind(&guard)?
             .first(None)
@@ -193,7 +203,8 @@ impl CardStore {
             .prepare(
                 "UPDATE cards SET due_at = ?5, last_reviewed_at = ?4, schedule_version = schedule_version + 1,
                      fsrs_stability = ?6, fsrs_difficulty = ?7, fsrs_stability_fast = ?8
-                 WHERE id = ?1 AND content_version = ?2 AND schedule_version = ?3 AND due_at <= ?4
+                  WHERE id = ?1 AND content_version = ?2 AND schedule_version = ?3 AND due_at <= ?4
+                    AND course_id IS NOT NULL
                  RETURNING id, due_at, last_reviewed_at, schedule_version",
             )
             .bind(&[
@@ -229,9 +240,10 @@ impl CardStore {
                      fsrs_stability = CASE WHEN ?4 IS NULL THEN fsrs_stability END,
                      fsrs_difficulty = CASE WHEN ?4 IS NULL THEN fsrs_difficulty END,
                      fsrs_stability_fast = CASE WHEN ?4 IS NULL THEN fsrs_stability_fast END
-                 WHERE id = ?1 AND content_version = ?3 AND (?4 IS NULL OR schedule_version = ?4)
-                   AND (?6 IS NULL OR EXISTS (SELECT 1 FROM notebook_clock WHERE singleton = 1 AND generation = ?6))
-                 RETURNING id, due_at, last_reviewed_at, schedule_version, content_version",
+                  WHERE id = ?1 AND content_version = ?3 AND (?4 IS NULL OR schedule_version = ?4)
+                    AND course_id IS NOT NULL
+                    AND (?6 IS NULL OR EXISTS (SELECT 1 FROM notebook_clock WHERE singleton = 1 AND generation = ?6))
+                  RETURNING id, due_at, last_reviewed_at, schedule_version, content_version, course_id",
             )
             .bind(&[
                 id.into(),

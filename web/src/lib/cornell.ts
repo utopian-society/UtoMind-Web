@@ -10,8 +10,14 @@ export type CornellRow = Readonly<{
   corrections: readonly CornellCorrection[];
 }>;
 
+export const cornellSteps = ['questions', 'recall', 'review', 'summary'] as const;
+export type CornellStep = typeof cornellSteps[number];
+
 export type CornellNote = Readonly<{
-  schemaVersion: 3;
+  schemaVersion: 4;
+  title: string;
+  name: string;
+  step: CornellStep;
   rows: readonly CornellRow[];
   summary: StructuredContent;
   /** Completion UUID plus content fingerprint; older notes store the fingerprint alone. */
@@ -23,7 +29,14 @@ export function newCornellRow(): CornellRow {
 }
 
 export function newCornellNote(): CornellNote {
-  return { schemaVersion: 3, rows: [newCornellRow()], summary: [newContentBlock('paragraph')], confirmation: null };
+  return {
+    schemaVersion: 4, title: '', name: '', step: 'questions', rows: [newCornellRow()],
+    summary: [newContentBlock('paragraph')], confirmation: null,
+  };
+}
+
+export function noteDisplayName({ title, name }: CornellNote): string | null {
+  return name.trim() || title.trim() || null;
 }
 
 export function isUuidV4(value: unknown): value is string {
@@ -37,7 +50,7 @@ function isConfirmation(value: unknown): value is string {
     : parts.length === 2 && isUuidV4(parts[0]) && isSha256Hex(parts[1]);
 }
 
-function readField(value: unknown, version: 1 | 2 | 3): StructuredContent {
+function readField(value: unknown, version: 1 | 2 | 3 | 4): StructuredContent {
   if (version !== 1) return readStructuredContent(value);
   if (typeof value !== 'string') throw new Error('Invalid Cornell text field');
   // Keep all original text, with the same scoped ID on each read even before the first edit.
@@ -78,7 +91,7 @@ function readCorrections(value: unknown): CornellCorrection[] {
 
 export function readCornellNote(value: unknown): CornellNote {
   if (typeof value !== 'object' || value === null
-    || !('schemaVersion' in value) || (value.schemaVersion !== 1 && value.schemaVersion !== 2 && value.schemaVersion !== 3)
+    || !('schemaVersion' in value) || !isNoteSchemaVersion(value.schemaVersion)
     || !('summary' in value)
     || !('rows' in value) || !Array.isArray(value.rows) || value.rows.length === 0) {
     throw new Error('Invalid Cornell note');
@@ -86,9 +99,20 @@ export function readCornellNote(value: unknown): CornellNote {
 
   const version = value.schemaVersion;
   if (version === 2 && Object.keys(value).length !== 3) throw new Error('Invalid Cornell note');
+  let title = '';
+  let name = '';
+  let step: CornellStep | undefined;
+  if (version === 4) {
+    if (!('title' in value) || typeof value.title !== 'string'
+      || !('name' in value) || typeof value.name !== 'string' || Object.keys(value).length !== 7
+      || !('step' in value) || !isCornellStep(value.step)) {
+      throw new Error('Invalid Cornell note');
+    }
+    ({ title, name, step } = value);
+  }
   let confirmation: CornellNote['confirmation'] = null;
-  if (version === 3) {
-    if (Object.keys(value).length !== 4 || !('confirmation' in value)
+  if (version >= 3) {
+    if ((version === 3 && Object.keys(value).length !== 4) || !('confirmation' in value)
       || (value.confirmation !== null && !isConfirmation(value.confirmation))) {
       throw new Error('Invalid Cornell confirmation');
     }
@@ -101,7 +125,7 @@ export function readCornellNote(value: unknown): CornellNote {
       || !('id' in row) || !isUuidV4(row.id) || ids.has(row.id)
       || !('cue' in row) || !('recall' in row)
       || (version === 2 && Object.keys(row).length !== 3)
-      || (version === 3 && (Object.keys(row).length !== 4 || !('corrections' in row)))) {
+      || (version >= 3 && (Object.keys(row).length !== 4 || !('corrections' in row)))) {
       throw new Error('Invalid Cornell row');
     }
 
@@ -110,9 +134,20 @@ export function readCornellNote(value: unknown): CornellNote {
       id: row.id,
       cue: readField(row.cue, version),
       recall: readField(row.recall, version),
-      corrections: version === 3 && 'corrections' in row ? readCorrections(row.corrections) : [],
+      corrections: version >= 3 && 'corrections' in row ? readCorrections(row.corrections) : [],
     };
   });
 
-  return { schemaVersion: 3, rows, summary: readField(value.summary, version), confirmation };
+  return {
+    schemaVersion: 4, title, name, step: step ?? (confirmation === null ? 'questions' : 'summary'),
+    rows, summary: readField(value.summary, version), confirmation,
+  };
+}
+
+function isCornellStep(value: unknown): value is CornellStep {
+  return cornellSteps.some((step) => step === value);
+}
+
+function isNoteSchemaVersion(value: unknown): value is 1 | 2 | 3 | 4 {
+  return value === 1 || value === 2 || value === 3 || value === 4;
 }

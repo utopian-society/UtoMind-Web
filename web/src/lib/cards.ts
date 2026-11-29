@@ -10,17 +10,17 @@ export type CardSchedule = Readonly<{
   lastReviewedAt: number | null;
   scheduleVersion: number;
 }>;
-type CardMetadata = CardSchedule & Readonly<{ contentVersion: number }>;
+type CardMetadata = CardSchedule & Readonly<{ contentVersion: number; courseId: string }>;
 export type SavedCard = CardMetadata & Readonly<{ document: CardDocument }>;
 export type ReviewRating = 'again' | 'hard' | 'good' | 'easy';
 type DueCards = Readonly<{ cards: SavedCard[]; serverNow: number; nextDueAt: number | null }>;
 
 export interface CardRepository {
-  list(): Promise<SavedCard[]>;
+  list(courseId?: string): Promise<SavedCard[]>;
   listDue(): Promise<DueCards>;
-  create(id: string, document: CardDocument, notebookGeneration: number): Promise<CardSchedule>;
+  create(id: string, document: CardDocument, notebookGeneration: number, courseId: string): Promise<CardSchedule>;
   update(
-    base: Pick<SavedCard, 'id' | 'contentVersion'>,
+    base: Pick<SavedCard, 'id' | 'contentVersion' | 'courseId'>,
     document: CardDocument,
     options?: Readonly<{ resetScheduleVersion?: number; notebookGeneration?: number }>,
   ): Promise<CardMetadata>;
@@ -49,17 +49,18 @@ function readSchedule(value: unknown): CardSchedule {
 
 function readCardMetadata(value: unknown): CardMetadata {
   if (typeof value !== 'object' || value === null || !('contentVersion' in value)
+    || !('courseId' in value) || !isUuidV4(value.courseId)
     || !isNonNegativeInteger(value.contentVersion) || value.contentVersion < 1) {
     throw new Error('Invalid card content version');
   }
-  return { ...readSchedule(value), contentVersion: value.contentVersion };
+  return { ...readSchedule(value), contentVersion: value.contentVersion, courseId: value.courseId };
 }
 
 export function createCardRepository(
   dataKey: CryptoKey,
   request: WorkspaceRequest = (path, init) => fetch(path, init),
 ): CardRepository {
-  function readCards(result: unknown): Promise<SavedCard[]> {
+  function readCards(result: unknown, courseId?: string): Promise<SavedCard[]> {
     if (typeof result !== 'object' || result === null || !('cards' in result) || !Array.isArray(result.cards)) {
       throw new Error('Invalid card list');
     }
@@ -68,16 +69,19 @@ export function createCardRepository(
         throw new Error('Invalid saved card');
       }
       const metadata = readCardMetadata(entry);
+      if (courseId !== undefined && metadata.courseId !== courseId) throw new Error('Card outside course');
       const decoded = await decryptJson(dataKey, `card:${metadata.id}`, entry.envelope);
       return { ...metadata, document: readCardDocument(decoded) };
     }));
   }
 
   return {
-    async list() {
-      const response = await requestWorkspace(request, '/api/cards');
+    async list(courseId) {
+      if (courseId !== undefined && !isUuidV4(courseId)) throw new Error('Invalid course ID');
+      const scope = courseId === undefined ? '' : `?courseId=${courseId}`;
+      const response = await requestWorkspace(request, `/api/cards${scope}`);
       if (!response.ok) throw new Error('Could not read card library');
-      return readCards(await response.json());
+      return readCards(await response.json(), courseId);
     },
 
     async listDue() {
@@ -93,13 +97,13 @@ export function createCardRepository(
       return { cards: await readCards(result), serverNow: result.serverNow, nextDueAt: result.nextDueAt };
     },
 
-    async create(id, document, notebookGeneration) {
+    async create(id, document, notebookGeneration, courseId) {
       if (!isUuidV4(id)) throw new Error('Invalid card ID');
       const envelope = await encryptJson(dataKey, `card:${id}`, readCardDocument(document));
       const response = await requestWorkspace(request, `/api/cards/${id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ envelope, notebookGeneration }),
+        body: JSON.stringify({ envelope, notebookGeneration, courseId }),
       });
       if (response.status === 409) {
         const { error } = await response.json();
@@ -112,7 +116,7 @@ export function createCardRepository(
       return schedule;
     },
 
-    async update({ id, contentVersion }, document, { resetScheduleVersion, notebookGeneration } = {}) {
+    async update({ id, contentVersion, courseId }, document, { resetScheduleVersion, notebookGeneration } = {}) {
       if (!isUuidV4(id)) throw new Error('Invalid card ID');
       const envelope = await encryptJson(dataKey, `card:${id}`, readCardDocument(document));
       const response = await requestWorkspace(request, `/api/cards/${id}`, {
@@ -127,7 +131,7 @@ export function createCardRepository(
       }
       if (!response.ok) throw new Error('Could not update card');
       const metadata = readCardMetadata(await response.json());
-      if (metadata.id !== id || metadata.contentVersion !== contentVersion + 1) {
+      if (metadata.id !== id || metadata.courseId !== courseId || metadata.contentVersion !== contentVersion + 1) {
         throw new Error('Card response does not match');
       }
       if (resetScheduleVersion !== undefined

@@ -1,6 +1,7 @@
 mod store;
 
 use crate::VerifiedOwner;
+use crate::courses::{COURSE_ID_WRITE_BYTES, course_filter};
 use crate::http::{ApiResult, Envelope, MAX_SAFE_JS_INTEGER, Problem, is_uuid_v4, read_json};
 use serde::Deserialize;
 use serde_json::json;
@@ -13,7 +14,7 @@ const SEARCH_PATH: &str = "/api/notes/search";
 const SNAPSHOT_PATH: &str = "/api/notes/snapshot";
 const BLOOM_BITS: u16 = 16_384;
 const BLOOM_DIGITS: usize = BLOOM_BITS as usize / 4;
-const MAX_WRITE_BYTES: usize = 256 * 1024 + BLOOM_DIGITS + 32;
+const MAX_WRITE_BYTES: usize = 256 * 1024 + BLOOM_DIGITS + 32 + COURSE_ID_WRITE_BYTES;
 const MAX_SEARCH_BYTES: usize = 4 * 1024;
 const MAX_DELETE_BYTES: usize = 256;
 const MAX_QUERY_POSITIONS: usize = 32 * 4;
@@ -25,6 +26,7 @@ struct NoteWrite {
     nonce: String,
     ciphertext: String,
     search_index: Option<String>,
+    course_id: String,
 }
 
 #[derive(Deserialize)]
@@ -34,9 +36,10 @@ struct NoteDelete {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct SearchQuery {
     positions: Vec<u16>,
+    course_id: Option<String>,
 }
 
 pub(crate) async fn route(
@@ -56,7 +59,10 @@ pub(crate) async fn route(
         if request.method() != Method::Get {
             return Err(Problem::MethodNotAllowed("GET"));
         }
-        let snapshot = NoteStore::new(env.d1("DB")?).snapshot().await?;
+        let course_id = course_filter(&request)?;
+        let snapshot = NoteStore::new(env.d1("DB")?)
+            .snapshot(course_id.as_deref())
+            .await?;
         return Ok(Response::from_json(&snapshot)?);
     }
     if path == SEARCH_PATH {
@@ -67,6 +73,7 @@ pub(crate) async fn route(
             read_json(&mut request, MAX_SEARCH_BYTES, Problem::InvalidSearch).await?;
         if query.positions.is_empty()
             || query.positions.len() > MAX_QUERY_POSITIONS
+            || query.course_id.as_deref().is_some_and(|id| !is_uuid_v4(id))
             || query
                 .positions
                 .iter()
@@ -75,7 +82,7 @@ pub(crate) async fn route(
             return Err(Problem::InvalidSearch);
         }
         let notes = NoteStore::new(env.d1("DB")?)
-            .search(&query.positions)
+            .search(&query.positions, query.course_id.as_deref())
             .await?;
         return Ok(Response::from_json(&json!({ "notes": notes }))?);
     }
@@ -109,12 +116,15 @@ pub(crate) async fn route(
             if !envelope.is_supported() {
                 return Err(Problem::InvalidEnvelope);
             }
+            if !is_uuid_v4(&write.course_id) {
+                return Err(Problem::InvalidCourse);
+            }
             let search_index = write.search_index.as_deref();
             if search_index.is_some_and(|index| !is_bloom_index(index)) {
                 return Err(Problem::InvalidSearch);
             }
             let version = NoteStore::new(env.d1("DB")?)
-                .save(id, &envelope, search_index)
+                .save(id, &write.course_id, &envelope, search_index)
                 .await?
                 .ok_or(Problem::NoteChanged)?;
             Ok(Response::from_json(&version)?)

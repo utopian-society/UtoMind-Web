@@ -6,10 +6,10 @@ import { getQuestionSource } from '../../web/src/lib/cornell-review';
 import { createNoteRepository } from '../../web/src/lib/notes';
 import type { StructuredContent } from '../../web/src/lib/structured-content';
 import fixture from '../harness/fixture.json' with { type: 'json' };
-
-const ownerHeaders = { Authorization: `Bearer ${fixture.token}` };
+import { courseButton, createCourse, createOpaqueCourse, ownerHeaders } from './course-support';
 
 test('筆記儲存拒絕非法結構，原密文與已存版本仍可讀取', async ({ baseURL, request }) => {
+  const courseId = await createOpaqueCourse(request);
   const keys = await importContentKeys(randomBytes(32));
   const notes = createNoteRepository(keys, (path, init) => fetch(new URL(path, baseURL), {
     ...init,
@@ -18,10 +18,10 @@ test('筆記儲存拒絕非法結構，原密文與已存版本仍可讀取', as
   const id = randomUUID();
   const path = `/api/notes/${id}`;
   const document = newCornellNote();
-  await notes.save(id, document);
+  await notes.save(id, document, courseId);
   const original = await (await request.get(path, { headers: ownerHeaders })).json();
 
-  await expect(notes.save(id, { ...document, rows: [] })).rejects.toThrow('Invalid Cornell note');
+  await expect(notes.save(id, { ...document, rows: [] }, courseId)).rejects.toThrow('Invalid Cornell note');
   const invalidRecalls: StructuredContent[] = [
     [{ id: 'table', type: 'table', rows: [
       [{ id: 'a', text: '先前資料' }],
@@ -30,15 +30,16 @@ test('筆記儲存拒絕非法結構，原密文與已存版本仍可讀取', as
     [{ id: 'list', type: 'list', items: [{ id: 'entry', text: '第一項' }, { id: 'entry', text: '重複 ID' }] }],
   ];
   for (const recall of invalidRecalls) {
-    await expect(notes.save(id, { ...document, rows: [{ ...document.rows[0], recall }] }))
+    await expect(notes.save(id, { ...document, rows: [{ ...document.rows[0], recall }] }, courseId))
       .rejects.toThrow('Invalid structured content');
   }
 
   expect(await (await request.get(path, { headers: ownerHeaders })).json()).toEqual(original);
-  expect(await notes.load(id)).toEqual({ id, version: 1, document });
+  expect(await notes.load(id)).toEqual({ id, version: 1, courseId, document });
 });
 
 test('解密後拒絕未定義的內容區塊類型', async ({ baseURL, request }) => {
+  const courseId = await createOpaqueCourse(request);
   const keys = await importContentKeys(randomBytes(32));
   const notes = createNoteRepository(keys, (path, init) => fetch(new URL(path, baseURL), {
     ...init,
@@ -47,12 +48,13 @@ test('解密後拒絕未定義的內容區塊類型', async ({ baseURL, request 
   const id = randomUUID();
   const document = { ...newCornellNote(), summary: [{ id: 'markup', type: 'html', html: '<em>文字</em>' }] };
   const envelope = await encryptJson(keys.dataKey, `cornell-note:${id}`, document);
-  expect((await request.put(`/api/notes/${id}`, { headers: ownerHeaders, data: envelope })).ok()).toBe(true);
+  expect((await request.put(`/api/notes/${id}`, { headers: ownerHeaders, data: { ...envelope, courseId } })).ok()).toBe(true);
 
   await expect(notes.load(id)).rejects.toThrow('Invalid structured content block');
 });
 
 test('第 2 版筆記保留結構與 ID，在新版讀取時仍須確認完成', async ({ baseURL, request }) => {
+  const courseId = await createOpaqueCourse(request);
   const keys = await importContentKeys(randomBytes(32));
   const notes = createNoteRepository(keys, (path, init) => fetch(new URL(path, baseURL), {
     ...init,
@@ -66,16 +68,18 @@ test('第 2 版筆記保留結構與 ID，在新版讀取時仍須確認完成',
   };
   const legacy = { schemaVersion: 2, rows: [legacyRow], summary: [{ id: 'summary-block', type: 'paragraph', text: '平方' }] };
   const envelope = await encryptJson(keys.dataKey, `cornell-note:${id}`, legacy);
-  expect((await request.put(`/api/notes/${id}`, { headers: ownerHeaders, data: envelope })).ok()).toBe(true);
+  expect((await request.put(`/api/notes/${id}`, { headers: ownerHeaders, data: { ...envelope, courseId } })).ok()).toBe(true);
 
   const saved = await notes.load(id);
   expect(saved.document).toEqual({
-    schemaVersion: 3, confirmation: null, rows: [{ ...legacyRow, corrections: [] }], summary: legacy.summary,
+    schemaVersion: 4, title: '', name: '', step: 'questions', confirmation: null,
+    rows: [{ ...legacyRow, corrections: [] }], summary: legacy.summary,
   });
   expect(await getQuestionSource(saved)).toBeNull();
 });
 
 test('只有指紋的舊已完成筆記仍可出題，儲存空白列保留同一完成版本', async ({ baseURL, request }) => {
+  const courseId = await createOpaqueCourse(request);
   const keys = await importContentKeys(randomBytes(32));
   const notes = createNoteRepository(keys, (path, init) => fetch(new URL(path, baseURL), {
     ...init,
@@ -94,12 +98,13 @@ test('只有指紋的舊已完成筆記仍可出題，儲存空白列保留同�
     confirmation: createHash('sha256').update(JSON.stringify(evidence)).digest('hex'),
   };
   const envelope = await encryptJson(keys.dataKey, `cornell-note:${id}`, legacy);
-  expect((await request.put(`/api/notes/${id}`, { headers: ownerHeaders, data: envelope })).ok()).toBe(true);
+  expect((await request.put(`/api/notes/${id}`, { headers: ownerHeaders, data: { ...envelope, courseId } })).ok()).toBe(true);
 
   const saved = await notes.load(id);
+  expect(saved.document.step).toBe('summary');
   const source = await getQuestionSource(saved);
   expect(source).toMatchObject({ ...evidence, completionVersion: expect.any(String) });
-  await notes.save(id, { ...saved.document, rows: [...saved.document.rows, newCornellRow()] });
+  await notes.save(id, { ...saved.document, rows: [...saved.document.rows, newCornellRow()] }, courseId);
   expect(await getQuestionSource(await notes.load(id))).toMatchObject({ ...evidence, completionVersion: source!.completionVersion });
 });
 
@@ -108,6 +113,9 @@ test('舊筆記可搜尋、保留筆記列與回想作答，續編後可搜尋�
   const keyBase64 = await page.evaluate((slot) => sessionStorage.getItem(slot), fixture.keySlot);
   expect(keyBase64).toBeTruthy();
   const key = await crypto.subtle.importKey('raw', Buffer.from(keyBase64!, 'base64'), 'AES-GCM', false, ['encrypt', 'decrypt']);
+  await page.getByRole('button', { name: /知識學習/ }).click();
+  const courseName = '地球科學';
+  const courseId = await createCourse(page, courseName);
 
   const id = randomUUID();
   const rowId = randomUUID();
@@ -118,9 +126,9 @@ test('舊筆記可搜尋、保留筆記列與回想作答，續編後可搜尋�
   const scope = `cornell-note:${id}`;
   const legacy = { schemaVersion: 1, rows: [{ id: rowId, cue, recall }], summary };
   const envelope = await encryptJson(key, scope, legacy);
-  expect((await request.put(path, { headers: ownerHeaders, data: envelope })).ok()).toBe(true);
+  expect((await request.put(path, { headers: ownerHeaders, data: { ...envelope, courseId } })).ok()).toBe(true);
 
-  await page.getByRole('button', { name: /知識學習/ }).click();
+  await courseButton(page, courseName).click();
   const open = page.getByRole('button', { name: `開啟 Cornell 筆記 ${id.slice(0, 8)}` });
   const searchBox = page.getByRole('searchbox', { name: '搜尋 Cornell 筆記' });
   const search = page.getByRole('button', { name: '搜尋', exact: true });
@@ -131,14 +139,14 @@ test('舊筆記可搜尋、保留筆記列與回想作答，續編後可搜尋�
   const firstParagraph = page.getByRole('textbox', { name: '回想作答', exact: true });
   const back = page.getByRole('button', { name: /返回筆記列表/ });
   await expect(page.getByRole('textbox', { name: '提示題' })).toHaveValue(cue);
-  await expect(firstParagraph).toHaveValue(recall);
-  await expect(page.getByRole('textbox', { name: '全篇小結' })).toHaveValue(summary);
-  const blockId = () => firstParagraph.evaluate((input) => input.closest('[data-content-block-id]')?.getAttribute('data-content-block-id'));
-  const before = await blockId();
 
   await back.click();
   await expect(open).toContainText('版本 1');
   await open.click();
+  await page.getByRole('button', { name: '確認提示題' }).click();
+  await expect(firstParagraph).toHaveValue(recall);
+  const blockId = () => firstParagraph.evaluate((input) => input.closest('[data-content-block-id]')?.getAttribute('data-content-block-id'));
+  const before = await blockId();
 
   await firstParagraph.focus();
   const toolbar = page.getByRole('group', { name: '內容工具列' });
@@ -156,7 +164,7 @@ test('舊筆記可搜尋、保留筆記列與回想作答，續編後可搜尋�
   const saved = await (await request.get(path, { headers: ownerHeaders })).json();
   expect(saved.version).toBeGreaterThan(1);
   expect(await decryptJson(key, scope, saved.envelope)).toMatchObject({
-    schemaVersion: 3,
+    schemaVersion: 4,
     rows: [{
       id: rowId,
       cue: [{ type: 'paragraph', text: cue }],
