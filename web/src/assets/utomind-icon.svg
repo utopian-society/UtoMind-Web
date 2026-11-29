@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 112 112">
+  <title>UtoMind</title>
+  <defs>
+    <clipPath id="tile">
+      <rect width="112" height="112" rx="35" />
+    </clipPath>
+    <symbol id="sparkle" viewBox="0 0 10 10">
+      <path d="M4.5 1Q5 0 5.5 1 6.2 3.8 9 4.5 10 5 9 5.5 6.2 6.2 5.5 9 5 10 4.5 9 3.8 6.2 1 5.5 0 5 1 4.5 3.8 3.8 4.5 1Z" />
+    </symbol>
+  </defs>
+
+  <g clip-path="url(#tile)">
+    <rect width="112" height="112" fill="#0b784f" />
+    <path fill="#fa693a" d="M0 0H79C77 7 65 12 58 21 46 36 47 55 29 62 14 68 4 73 1 90H0Z" />
+
+    <g fill="#fcf4e9">
+      <use href="#sparkle" x="13" y="14" width="3.5" height="3.5" />
+      <use href="#sparkle" x="33.5" y="19.5" width="5.5" height="5.5" />
+      <use href="#sparkle" x="48.5" y="10.5" width="11" height="11" />
+      <use href="#sparkle" x="61.5" y="21.5" width="4.5" height="4.5" />
+      <use href="#sparkle" x="9.5" y="39" width="3.5" height="3.5" />
+      <use href="#sparkle" x="18" y="50" width="7" height="7" />
+      <use href="#sparkle" x="20.5" y="68.5" width="8" height="8" />
+      <use href="#sparkle" x="28.8" y="81.6" width="6.2" height="6.2" />
+      <use href="#sparkle" x="38.5" y="86.5" width="7" height="7" />
+      <use href="#sparkle" x="80.8" y="64.5" width="6.5" height="6.5" />
+      <use href="#sparkle" x="91.2" y="45.2" width="7.5" height="7.5" />
+      <use href="#sparkle" x="74" y="82.3" width="7.2" height="7.2" />
+      <use href="#sparkle" x="18" y="100" width="3" height="3" />
+      <circle cx="43.2" cy="19.2" r="0.9" />
+      <circle cx="24" cy="61.6" r="0.9" />
+      <circle cx="87.7" cy="51" r="1" />
+      <circle cx="51" cy="93.8" r="1" />
+    </g>
+    <g fill="#fa693a">
+      <use href="#sparkle" x="69.3" y="16" width="6" height="6" />
+      <use href="#sparkle" x="94.3" y="12.5" width="4" height="4" />
+      <use href="#sparkle" x="78.2" y="25.6" width="8.7" height="8.7" />
+      <use href="#sparkle" x="100.5" y="31" width="4.2" height="4.2" />
+      <use href="#sparkle" x="82.6" y="36.6" width="8.4" height="8.4" />
+      <use href="#sparkle" x="89" y="57.7" width="5.4" height="5.4" />
+      <use href="#sparkle" x="99" y="68.3" width="3.4" height="3.4" />
+      <use href="#sparkle" x="95.6" y="91.2" width="4.5" height="4.5" />
+      <use href="#sparkle" x="63.5" y="91.2" width="4.5" height="4.5" />
+      <use href="#sparkle" x="12.6" y="79" width="5" height="5" />
+    </g>
+
+    <rect x="33.5" y="28.5" width="42" height="55" rx="4" fill="#f36c41" />
+    <rect x="31.5" y="27.2" width="42.6" height="55.1" rx="3.8" fill="#fcf4e9" />
+    <rect x="31.3" y="28" width="40.6" height="52.4" rx="3.4" fill="#fa693a" />
+    <path fill="#fcf4e9" d="M65 49.3h9.9a2.6 2.6 0 0 1 2.6 2.6v5.8a2.6 2.6 0 0 1-2.6 2.6H65a3.3 3.3 0 0 1-3.3-3.3v-4.4a3.3 3.3 0 0 1 3.3-3.3Z" />
+    <path fill="#fa693a" d="M65 50h10.2a2.1 2.1 0 0 1 2.1 2.1v5.7a2.3 2.3 0 0 1-2.3 2.3H65a3.3 3.3 0 0 1-3.3-3.3v-3.5A3.3 3.3 0 0 1 65 50Z" />
+    <circle cx="65.8" cy="54.7" r="2.25" fill="#fcf4e9" />
+  </g>
+</svg>
