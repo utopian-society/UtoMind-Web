@@ -1,0 +1,19 @@
+import { randomUUID } from 'node:crypto';
+import { expect, test } from '@playwright/test';
+import fixture from '../harness/fixture.json' with { type: 'json' };
+
+test.use({ baseURL: 'http://127.0.0.1:8788' });
+
+test('正式入口未登入時鎖住筆記，測試憑證也不能讀寫', async ({ page, request }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: /知識學習/ }).click();
+  await expect(page.getByText('登入並解鎖後才能讀寫筆記。')).toBeVisible();
+  await expect(page.getByRole('button', { name: '建立 Cornell 筆記' })).toHaveCount(0);
+  expect(await page.evaluate((slot) => sessionStorage.getItem(slot), fixture.keySlot)).toBeNull();
+
+  const headers = { Authorization: `Bearer ${fixture.token}` };
+  const path = `/api/notes/${randomUUID()}`;
+  expect((await request.get('/api/notes', { headers })).status()).toBe(401);
+  expect((await request.get(path, { headers })).status()).toBe(401);
+  expect((await request.put(path, { headers, data: {} })).status()).toBe(401);
+});
