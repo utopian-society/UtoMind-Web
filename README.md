@@ -39,8 +39,8 @@ npm test
 
 | 路徑 | 介面 |
 | --- | --- |
-| [`web/src/lib/cornell.ts`](web/src/lib/cornell.ts)、[`web/src/NoteEditor.svelte`](web/src/NoteEditor.svelte) | `schemaVersion: 3` 在密文內保存每列勘誤和完成確認。第 1、2 版仍可讀取，保留筆記列與既有區塊 ID，預設為未完成；第 1 版的純文字保留在各欄位的單一段落。下次儲存才寫入新版格式。 |
-| [`web/src/lib/cornell-review.ts`](web/src/lib/cornell-review.ts) | `getQuestionSource(await notes.load(id))` 取用目前已完成的已存版本，回傳 `{ noteId, version, rows, summary }`；列包含可引用的 `id`、提示題 `cue`、更正後的 `recall` 和 `supplements`，小結可獨立引用。未完成時回傳 `null`。`getNoteSearchFields(document)` 取出可獨立比對的提示題、原作答、勘誤文字與小結。 |
+| [`web/src/lib/cornell.ts`](web/src/lib/cornell.ts)、[`web/src/NoteEditor.svelte`](web/src/NoteEditor.svelte) | `schemaVersion: 3` 在密文內保存每列勘誤和完成確認。新完成確認包含 UUID 和出題指紋，僅保存指紋的舊確認仍可讀取。第 1、2 版保留筆記列與區塊 ID，預設為未完成；第 1 版純文字保留為各欄位的單一段落。 |
+| [`web/src/lib/cornell-review.ts`](web/src/lib/cornell-review.ts) | `getQuestionSource(savedNote)` 取用目前已完成的已存版本，回傳 `{ noteId, version, completionVersion, rows, summary }`；列包含可引用的 `id`、提示題 `cue`、更正後的 `recall` 和 `supplements`，小結可獨立引用。未完成時回傳 `null`。`getNoteSearchFields(document)` 取出可獨立比對的提示題、原作答、勘誤文字與小結。 |
 | [`web/src/lib/structured-content.ts`](web/src/lib/structured-content.ts)、[`web/src/ContentField.svelte`](web/src/ContentField.svelte)、[`web/src/ContentToolbar.svelte`](web/src/ContentToolbar.svelte) | 共用格式支援段落、LaTeX 公式、清單與表格；`readStructuredContent` 驗證資料。`ContentField` 提供 `onedit` 時可編輯，省略時唯讀渲染。 |
 | [`web/src/lib/content-crypto.ts`](web/src/lib/content-crypto.ts)、[`web/src/lib/notes.ts`](web/src/lib/notes.ts) | `importContentKeys(bytes)` 從已解鎖的資料金鑰匯入不可匯出的 AES-GCM 金鑰，並以 HKDF 衍生不可匯出的 HMAC 搜尋金鑰。`createNoteRepository(keys, request?)` 提供 `list`、`load`、`save` 與 `search(query)`（回傳命中筆記的 ID 和版本）。`App` 透過 `notes` prop 取得此介面。AES-GCM 的附加驗證資料綁定內容類別和筆記 ID。 |
 | [`web/src/lib/autosave.ts`](web/src/lib/autosave.ts) | 停止輸入後自動寫入，每份開啟的筆記同時只有一筆儲存請求；成功才更新已存版本，失敗保留未儲存草稿。 |
@@ -51,6 +51,6 @@ npm test
 
 經身分驗證後，`GET /api/notes` 列出 `{ notes: [{ id, version }] }`；`GET /api/notes/:id` 讀取 `{ id, version, envelope }`。`PUT /api/notes/:id` 接收 `{ format: 1, nonce, ciphertext, searchIndex }`，其中 `searchIndex` 是 4,096 位小寫十六進位的 Bloom 位元集；舊格式省略索引時以無索引儲存。成功回傳 `{ id, version }`，版本從 1 起算。
 
-`GET /api/notes/snapshot` 回傳同一 D1 交易中的 `{ notebookGeneration, notes: [{ id, version, envelope }] }`。`await notes.snapshot()` 取得整冊密文；其 `load(id)` 在瀏覽器解密單筆，回傳 `{ id, version, document, envelopeNonce }`，缺失回傳 `null`，無法解密則拋錯。重新驗證來源時，可比較新快照中該筆的 `version` 和 `envelopeNonce`，並取同一快照的 `notebookGeneration` 給寫入檢查。
+`GET /api/notes/snapshot` 回傳同一 D1 交易中的 `{ notebookGeneration, notes: [{ id, version, envelope }] }`。`await notes.snapshot()` 取得整冊密文；其 `load(id)` 在瀏覽器解密單筆，回傳 `{ id, version, document }`，缺失回傳 `null`，無法解密則拋錯。產卡、AI 建議改寫與重驗都從整冊快照讀取；瀏覽器比對密文內的完成版本與出題指紋，卡片寫入則使用同一快照的 `notebookGeneration`。
 
 `POST /api/notes/search` 接收 `{ positions: number[] }`（1 至 128 個整數，每個介於 0 至 16,383），回傳密文候選 `{ notes: [{ id, version, envelope }] }`。查詢位置取自最多 32 組相異的連續雙字元；瀏覽器仍比對完整查詢。搜尋掃描筆記列，回傳筆數不等於 D1 掃描列數。

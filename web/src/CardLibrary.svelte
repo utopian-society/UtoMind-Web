@@ -5,7 +5,7 @@
   import SavedCardEditor from './SavedCardEditor.svelte';
   import type { AiSettingsRepository } from './lib/ai-settings';
   import type { CardDocument } from './lib/card-content';
-  import { loadCardRewriteSource, StaleCardSourceError, type CardSource } from './lib/card-generation';
+  import { loadCardRewriteSource, StaleCardSourceError, type CardRewriteSource } from './lib/card-generation';
   import { checkCardSources, type CardSourceCheck } from './lib/card-source-check';
   import { CardChangedError, type CardRepository, type SavedCard } from './lib/cards';
   import type { NoteRepository } from './lib/notes';
@@ -19,7 +19,7 @@
   let saved = $state.raw<CardSourceCheck[]>([]);
   let loading = $state(true);
   let loadFailed = $state(false);
-  type Edit = { id: string; mode: 'manual' } | { id: string; mode: 'rewrite'; source: CardSource };
+  type Edit = { id: string; mode: 'manual' } | { id: string; mode: 'rewrite'; source: CardRewriteSource };
   let editing = $state.raw<Edit | null>(null);
   let saving = $state(false);
   let saveError = $state<{ id: string; message: string } | null>(null);
@@ -119,10 +119,11 @@
             card, source: editing.source, onadopt: showUpdatedCard, oncancel: () => editCard(null),
           }} />
         {:else}
+          {@const initial = 'acknowledgedDocument' in entry ? entry.acknowledgedDocument : card.document}
           <SavedCardEditor
-            initial={'acknowledgedDocument' in entry ? entry.acknowledgedDocument : card.document}
+            {initial}
             {saving}
-            onsave={(document, resetProgress) => saveCard(card, document, resetProgress)}
+            onsave={(sides, resetProgress) => saveCard(card, { ...initial, ...sides }, resetProgress)}
             oncancel={() => editCard(null)}
           />
         {/if}

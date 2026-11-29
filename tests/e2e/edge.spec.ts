@@ -27,6 +27,6 @@ test('正式入口未登入時鎖住筆記，測試憑證也不能讀寫', async
   expect((await request.patch(`/api/cards/${randomUUID()}`, { headers, data: {} })).status()).toBe(401);
   expect((await request.get('/api/cards/due', { headers })).status()).toBe(401);
   expect((await request.post(`/api/cards/${randomUUID()}/review`, {
-    headers, data: { scheduleVersion: 0, rating: 'again' },
+    headers, data: { contentVersion: 1, scheduleVersion: 0, rating: 'again' },
   })).status()).toBe(401);
 });

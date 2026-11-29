@@ -1,4 +1,5 @@
-use super::review::{Rating, schedule_review};
+use super::review::schedule_review;
+use super::{CardEdit, ReviewSubmission};
 use crate::http::Envelope;
 use fsrs::MemoryState;
 use serde::{Deserialize, Serialize};
@@ -162,41 +163,43 @@ impl CardStore {
     pub async fn review(
         &self,
         id: &str,
-        schedule_version: u64,
+        submission: ReviewSubmission,
         reviewed_at: u64,
-        rating: Rating,
     ) -> Result<Option<CardSchedule>> {
-        let [card_id, version, review_time]: [JsValue; 3] = [
+        let guard = [
             id.into(),
-            (schedule_version as f64).into(),
+            (submission.content_version as f64).into(),
+            (submission.schedule_version as f64).into(),
             (reviewed_at as f64).into(),
         ];
         let current: Option<ReviewRow> = self
             .0
             .prepare(
                 "SELECT last_reviewed_at, fsrs_stability, fsrs_difficulty, fsrs_stability_fast
-                 FROM cards WHERE id = ?1 AND schedule_version = ?2 AND due_at <= ?3",
+                 FROM cards WHERE id = ?1 AND content_version = ?2 AND schedule_version = ?3 AND due_at <= ?4",
             )
-            .bind(&[card_id.clone(), version.clone(), review_time.clone()])?
+            .bind(&guard)?
             .first(None)
             .await?;
         let Some(current) = current else {
             return Ok(None);
         };
-        let next = schedule_review(current.previous()?, reviewed_at, rating)
+        let next = schedule_review(current.previous()?, reviewed_at, submission.rating)
             .map_err(|_| Error::RustError("Could not schedule review".into()))?;
 
-        // A competing review or reset can advance the version after the SELECT.
+        // A competing edit, review, or reset can advance a version after the SELECT.
+        let [card_id, content_version, schedule_version, review_time] = guard;
         self.0
             .prepare(
-                "UPDATE cards SET due_at = ?4, last_reviewed_at = ?3, schedule_version = schedule_version + 1,
-                     fsrs_stability = ?5, fsrs_difficulty = ?6, fsrs_stability_fast = ?7
-                 WHERE id = ?1 AND schedule_version = ?2 AND due_at <= ?3
+                "UPDATE cards SET due_at = ?5, last_reviewed_at = ?4, schedule_version = schedule_version + 1,
+                     fsrs_stability = ?6, fsrs_difficulty = ?7, fsrs_stability_fast = ?8
+                 WHERE id = ?1 AND content_version = ?2 AND schedule_version = ?3 AND due_at <= ?4
                  RETURNING id, due_at, last_reviewed_at, schedule_version",
             )
             .bind(&[
                 card_id,
-                version,
+                content_version,
+                schedule_version,
                 review_time,
                 (next.due_at as f64).into(),
                 f64::from(next.memory.stability).into(),
@@ -210,50 +213,36 @@ impl CardStore {
     pub async fn update(
         &self,
         id: &str,
-        envelope: &Envelope,
-        base_version: u64,
-        notebook_generation: Option<u64>,
-        reset_schedule_version: Option<u64>,
+        edit: &CardEdit,
         now: u64,
     ) -> Result<Option<CardMetadata>> {
-        let envelope = serde_json::to_string(envelope)
+        let envelope = serde_json::to_string(&edit.envelope)
             .map_err(|_| Error::RustError("Could not serialize envelope".into()))?;
         // AI adoption must check the notebook clock in the same write as the card versions.
-        let generation = notebook_generation.map_or(JsValue::NULL, |value| (value as f64).into());
-        let statement = if let Some(schedule_version) = reset_schedule_version {
-            self.0
-                .prepare(
-                    "UPDATE cards SET envelope = ?2, content_version = content_version + 1,
-                         schedule_version = schedule_version + 1, due_at = ?5, last_reviewed_at = NULL,
-                         fsrs_stability = NULL, fsrs_difficulty = NULL, fsrs_stability_fast = NULL
-                     WHERE id = ?1 AND content_version = ?3 AND schedule_version = ?4
-                       AND (?6 IS NULL OR EXISTS (SELECT 1 FROM notebook_clock WHERE singleton = 1 AND generation = ?6))
-                     RETURNING id, due_at, last_reviewed_at, schedule_version, content_version",
-                )
-                .bind(&[
-                    id.into(),
-                    envelope.into(),
-                    (base_version as f64).into(),
-                    (schedule_version as f64).into(),
-                    (now as f64).into(),
-                    generation,
-                ])?
-        } else {
-            self.0
-                .prepare(
-                    "UPDATE cards SET envelope = ?2, content_version = content_version + 1
-                     WHERE id = ?1 AND content_version = ?3
-                       AND (?4 IS NULL OR EXISTS (SELECT 1 FROM notebook_clock WHERE singleton = 1 AND generation = ?4))
-                     RETURNING id, due_at, last_reviewed_at, schedule_version, content_version",
-                )
-                .bind(&[
-                    id.into(),
-                    envelope.into(),
-                    (base_version as f64).into(),
-                    generation,
-                ])?
-        };
-        statement.first(None).await
+        // A null reset version preserves the current schedule, including a concurrent review.
+        self.0
+            .prepare(
+                "UPDATE cards SET envelope = ?2, content_version = content_version + 1,
+                     schedule_version = schedule_version + (?4 IS NOT NULL),
+                     due_at = CASE WHEN ?4 IS NULL THEN due_at ELSE ?5 END,
+                     last_reviewed_at = CASE WHEN ?4 IS NULL THEN last_reviewed_at END,
+                     fsrs_stability = CASE WHEN ?4 IS NULL THEN fsrs_stability END,
+                     fsrs_difficulty = CASE WHEN ?4 IS NULL THEN fsrs_difficulty END,
+                     fsrs_stability_fast = CASE WHEN ?4 IS NULL THEN fsrs_stability_fast END
+                 WHERE id = ?1 AND content_version = ?3 AND (?4 IS NULL OR schedule_version = ?4)
+                   AND (?6 IS NULL OR EXISTS (SELECT 1 FROM notebook_clock WHERE singleton = 1 AND generation = ?6))
+                 RETURNING id, due_at, last_reviewed_at, schedule_version, content_version",
+            )
+            .bind(&[
+                id.into(),
+                envelope.into(),
+                (edit.base_version as f64).into(),
+                edit.reset_schedule_version.map_or(JsValue::NULL, |version| (version as f64).into()),
+                (now as f64).into(),
+                edit.notebook_generation.map_or(JsValue::NULL, |generation| (generation as f64).into()),
+            ])?
+            .first(None)
+            .await
     }
 
     pub async fn notebook_generation_matches(&self, generation: u64) -> Result<bool> {

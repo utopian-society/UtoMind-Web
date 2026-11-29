@@ -1,14 +1,14 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import CardEditor from './CardEditor.svelte';
-  import { hasCardContent, type CardDocument } from './lib/card-content';
+  import { hasCardContent, type CardSides } from './lib/card-content';
 
   let {
     initial, saving, onsave, oncancel, submitLabel = '儲存卡片', cancelLabel = '取消編輯', submitDisabled = false,
   }: {
-    initial: CardDocument;
+    initial: CardSides;
     saving: boolean;
-    onsave: (document: CardDocument, resetProgress: boolean) => void;
+    onsave: (sides: CardSides, resetProgress: boolean) => void;
     oncancel: () => void;
     submitLabel?: string;
     cancelLabel?: string;
@@ -20,7 +20,7 @@
 
   function submit(event: SubmitEvent) {
     event.preventDefault();
-    if (!saving && canSave) onsave(draft, progress === 'reset');
+    if (!saving && canSave) onsave({ front: draft.front, back: draft.back }, progress === 'reset');
   }
 </script>
 

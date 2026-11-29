@@ -1,13 +1,14 @@
 <script lang="ts">
-  import { onDestroy, tick, untrack, type Snippet } from 'svelte';
+  import { onDestroy, untrack, type Snippet } from 'svelte';
   import ContentField from './ContentField.svelte';
   import ContentToolbar from './ContentToolbar.svelte';
   import RecallReview from './RecallReview.svelte';
   import { createNoteAutosave, type SaveStatus } from './lib/autosave';
+  import { insertContentBlock } from './lib/content-editor';
   import { newCornellRow, type CornellNote, type CornellRow } from './lib/cornell';
   import { confirmCornellNote, reviewCornellNote, reviseCornellNote } from './lib/cornell-review';
   import { NotesRequestError, type NoteRepository } from './lib/notes';
-  import { newContentBlock, type ContentBlockType, type StructuredContent } from './lib/structured-content';
+  import type { ContentBlockType, StructuredContent } from './lib/structured-content';
 
   let { initial, save, remove, onclose, cardGeneration }: {
     initial: { id: string; version: number | null; document: CornellNote };
@@ -87,19 +88,12 @@
     edit({ ...document, rows: document.rows.map((row) => row.id === next.id ? next : row) });
   }
 
-  async function insertBlock(type: ContentBlockType) {
+  function insertBlock(type: ContentBlockType) {
     const address = target;
     const content = address.field === 'summary'
       ? document.summary
       : document.rows.find((row) => row.id === address.rowId)?.[address.field];
-    if (!content) return;
-
-    const block = newContentBlock(type);
-    const previous = content.findIndex(({ id }) => id === address.blockId);
-    const index = previous === -1 ? content.length : previous + 1;
-    editField(address, [...content.slice(0, index), block, ...content.slice(index)]);
-    await tick();
-    editor.querySelector<HTMLTextAreaElement>(`[data-content-block-id="${block.id}"] textarea`)?.focus();
+    if (content) void insertContentBlock(editor, content, address.blockId, type, (next) => editField(address, next));
   }
 
   async function close() {
@@ -228,8 +222,8 @@
   </section>
 </div>
 
-{#if status.phase === 'idle' && status.version !== null && document.confirmation !== null}
-  <div inert={deleting}>
+{#if status.version !== null && document.confirmation !== null}
+  <div hidden={status.phase !== 'idle'} inert={deleting}>
     {@render cardGeneration?.(startingPoint.id)}
   </div>
 {/if}

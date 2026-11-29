@@ -1,3 +1,4 @@
+import { sha256Json } from './content-crypto';
 import type { CornellNote, CornellRow } from './cornell';
 import type { SavedNote } from './notes';
 import { contentParts, textareaText, type ContentSelection, type StructuredContent } from './structured-content';
@@ -25,7 +26,8 @@ export type ComparableQuestionContent = Readonly<{
   summary: QuestionContent['summary'];
 }>;
 
-export type QuestionSource = QuestionContent & Readonly<{ noteId: string; version: number }>;
+type ConfirmedQuestionContent = QuestionContent & Readonly<{ completionVersion: string }>;
+export type QuestionSource = ConfirmedQuestionContent & Readonly<{ noteId: string; version: number }>;
 
 function hasText(text: string): boolean {
   return text.trim() !== '';
@@ -172,20 +174,17 @@ export function reviseCornellNote(previous: CornellNote, next: CornellNote): Cor
   return { ...next, confirmation: null };
 }
 
-async function fingerprint(content: QuestionContent): Promise<string> {
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(content)));
-  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
-}
-
 export async function confirmCornellNote(document: CornellNote): Promise<CornellNote | null> {
   const content = questionContent(document);
-  return content ? { ...document, confirmation: await fingerprint(content) } : null;
+  return content ? { ...document, confirmation: `${crypto.randomUUID()}:${await sha256Json(content)}` } : null;
 }
 
-async function confirmedContent(document: CornellNote): Promise<QuestionContent | null> {
-  if (document.confirmation === null) return null;
+async function confirmedContent(document: CornellNote): Promise<ConfirmedQuestionContent | null> {
+  const completionVersion = document.confirmation;
+  if (completionVersion === null) return null;
   const content = questionContent(document);
-  return content && await fingerprint(content) === document.confirmation ? content : null;
+  const fingerprint = completionVersion.split(':').at(-1);
+  return content && await sha256Json(content) === fingerprint ? { ...content, completionVersion } : null;
 }
 
 export async function verifyCornellConfirmation(document: CornellNote): Promise<CornellNote> {
