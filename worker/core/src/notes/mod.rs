@@ -1,7 +1,9 @@
 mod store;
 
 use crate::VerifiedOwner;
-use crate::courses::{COURSE_ID_WRITE_BYTES, course_filter};
+use crate::courses::{
+    COURSE_ID_WRITE_BYTES, COURSE_VERSION_WRITE_BYTES, course_filter, is_course_version,
+};
 use crate::http::{ApiResult, Envelope, MAX_SAFE_JS_INTEGER, Problem, is_uuid_v4, read_json};
 use serde::Deserialize;
 use serde_json::json;
@@ -14,7 +16,8 @@ const SEARCH_PATH: &str = "/api/notes/search";
 const SNAPSHOT_PATH: &str = "/api/notes/snapshot";
 const BLOOM_BITS: u16 = 16_384;
 const BLOOM_DIGITS: usize = BLOOM_BITS as usize / 4;
-const MAX_WRITE_BYTES: usize = 256 * 1024 + BLOOM_DIGITS + 32 + COURSE_ID_WRITE_BYTES;
+const MAX_WRITE_BYTES: usize =
+    256 * 1024 + BLOOM_DIGITS + 32 + COURSE_ID_WRITE_BYTES + COURSE_VERSION_WRITE_BYTES;
 const MAX_SEARCH_BYTES: usize = 4 * 1024;
 const MAX_DELETE_BYTES: usize = 256;
 const MAX_QUERY_POSITIONS: usize = 32 * 4;
@@ -27,12 +30,14 @@ struct NoteWrite {
     ciphertext: String,
     search_index: Option<String>,
     course_id: String,
+    course_version: u64,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct NoteDelete {
     base_version: u64,
+    course_version: u64,
 }
 
 #[derive(Deserialize)]
@@ -116,7 +121,7 @@ pub(crate) async fn route(
             if !envelope.is_supported() {
                 return Err(Problem::InvalidEnvelope);
             }
-            if !is_uuid_v4(&write.course_id) {
+            if !is_uuid_v4(&write.course_id) || !is_course_version(write.course_version) {
                 return Err(Problem::InvalidCourse);
             }
             let search_index = write.search_index.as_deref();
@@ -124,7 +129,13 @@ pub(crate) async fn route(
                 return Err(Problem::InvalidSearch);
             }
             let version = NoteStore::new(env.d1("DB")?)
-                .save(id, &write.course_id, &envelope, search_index)
+                .save(
+                    id,
+                    &write.course_id,
+                    write.course_version,
+                    &envelope,
+                    search_index,
+                )
                 .await?
                 .ok_or(Problem::NoteChanged)?;
             Ok(Response::from_json(&version)?)
@@ -135,8 +146,11 @@ pub(crate) async fn route(
             if !(1..=MAX_SAFE_JS_INTEGER).contains(&deletion.base_version) {
                 return Err(Problem::InvalidNoteVersion);
             }
+            if !is_course_version(deletion.course_version) {
+                return Err(Problem::InvalidCourse);
+            }
             let removed = NoteStore::new(env.d1("DB")?)
-                .remove(id, deletion.base_version)
+                .remove(id, deletion.base_version, deletion.course_version)
                 .await?;
             if !removed {
                 return Err(Problem::NoteChanged);

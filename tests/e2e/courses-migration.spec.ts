@@ -95,10 +95,10 @@ test('升級舊 D1 後遷移可重試，兩台裝置共用一門未分類課程�
     const { id: courseId, envelope } = migrated.courses[0];
     expect(await decryptJson(keys.dataKey, `course:${courseId}`, envelope)).toBe('未分類');
     const savedNote = await fetch(new URL(`/api/notes/${noteId}`, url), { headers: ownerHeaders });
-    expect(await savedNote.json()).toEqual({ id: noteId, version: 7, courseId, envelope: originalNote });
+    expect(await savedNote.json()).toEqual({ id: noteId, version: 7, courseId, courseVersion: 1, courseStatus: 'active', envelope: originalNote });
     const due = await fetch(new URL('/api/cards/due', url), { headers: ownerAt(dueAt) });
     expect(await due.json()).toEqual({ serverNow: dueAt, nextDueAt: null, cards: [
-      { id: cardId, courseId, envelope: originalCard, contentVersion: 2, scheduleVersion: 3, dueAt, lastReviewedAt },
+      { id: cardId, courseId, courseVersion: 1, courseStatus: 'active', envelope: originalCard, contentVersion: 2, scheduleVersion: 3, dueAt, lastReviewedAt },
     ] });
 
     await courseButton(page, '未分類').click();

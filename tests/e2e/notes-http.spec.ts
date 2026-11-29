@@ -7,18 +7,18 @@ test('已驗證的擁有者可儲存並讀取獨立筆記的最新版', async ({
   const id = randomUUID();
   const url = `/api/notes/${id}`;
 
-  const initial = await request.put(url, { headers: ownerHeaders, data: { ...opaqueEnvelope(1), courseId } });
+  const initial = await request.put(url, { headers: ownerHeaders, data: { ...opaqueEnvelope(1), courseId, courseVersion: 1 } });
   expect(initial.status()).toBe(200);
   expect(await initial.json()).toEqual({ id, version: 1, courseId });
 
   const envelope = opaqueEnvelope(2);
-  const updated = await request.put(url, { headers: ownerHeaders, data: { ...envelope, courseId } });
+  const updated = await request.put(url, { headers: ownerHeaders, data: { ...envelope, courseId, courseVersion: 1 } });
   expect(updated.status()).toBe(200);
   expect(await updated.json()).toEqual({ id, version: 2, courseId });
 
   const reopened = await request.get(url, { headers: ownerHeaders });
   expect(reopened.status()).toBe(200);
-  expect(await reopened.json()).toEqual({ id, version: 2, courseId, envelope });
+  expect(await reopened.json()).toEqual({ id, version: 2, courseId, courseVersion: 1, courseStatus: 'active', envelope });
 
   const list = await request.get('/api/notes', { headers: ownerHeaders });
   expect(list.status()).toBe(200);
@@ -31,8 +31,9 @@ test('整冊快照包含密文及版本守衛，筆記更新和刪除後反映�
   const second = randomUUID();
   const firstEnvelope = opaqueEnvelope(1);
   const secondEnvelope = opaqueEnvelope(2);
-  expect((await request.put(`/api/notes/${first}`, { headers: ownerHeaders, data: { ...firstEnvelope, courseId } })).ok()).toBe(true);
-  expect((await request.put(`/api/notes/${second}`, { headers: ownerHeaders, data: { ...secondEnvelope, courseId } })).ok()).toBe(true);
+  const course = { courseId, courseVersion: 1 };
+  expect((await request.put(`/api/notes/${first}`, { headers: ownerHeaders, data: { ...firstEnvelope, ...course } })).ok()).toBe(true);
+  expect((await request.put(`/api/notes/${second}`, { headers: ownerHeaders, data: { ...secondEnvelope, ...course } })).ok()).toBe(true);
 
   const path = '/api/notes/snapshot';
   const initial = await request.get(path, { headers: ownerHeaders });
@@ -40,18 +41,18 @@ test('整冊快照包含密文及版本守衛，筆記更新和刪除後反映�
   expect(initial.headers()['cache-control']).toBe('no-store');
   const before = await initial.json();
   expect(before).toEqual({ notebookGeneration: expect.any(Number), notes: expect.arrayContaining([
-    { id: first, version: 1, courseId, envelope: firstEnvelope },
-    { id: second, version: 1, courseId, envelope: secondEnvelope },
+    { id: first, version: 1, ...course, courseStatus: 'active', envelope: firstEnvelope },
+    { id: second, version: 1, ...course, courseStatus: 'active', envelope: secondEnvelope },
   ]) });
 
   const updatedEnvelope = opaqueEnvelope(3);
-  expect((await request.put(`/api/notes/${first}`, { headers: ownerHeaders, data: { ...updatedEnvelope, courseId } })).ok()).toBe(true);
-  expect((await request.delete(`/api/notes/${second}`, { headers: ownerHeaders, data: { baseVersion: 1 } })).status()).toBe(204);
+  expect((await request.put(`/api/notes/${first}`, { headers: ownerHeaders, data: { ...updatedEnvelope, ...course } })).ok()).toBe(true);
+  expect((await request.delete(`/api/notes/${second}`, { headers: ownerHeaders, data: { baseVersion: 1, courseVersion: 1 } })).status()).toBe(204);
   const latest = await request.get(path, { headers: ownerHeaders });
   expect(latest.status()).toBe(200);
   const after = await latest.json();
   expect(after.notebookGeneration).toBeGreaterThanOrEqual(before.notebookGeneration + 2);
-  expect(after.notes).toContainEqual({ id: first, version: 2, courseId, envelope: updatedEnvelope });
+  expect(after.notes).toContainEqual({ id: first, version: 2, ...course, courseStatus: 'active', envelope: updatedEnvelope });
   expect(after.notes).not.toContainEqual(expect.objectContaining({ id: second }));
 });
 
@@ -60,7 +61,7 @@ test('沒有有效擁有者身分時不能列出、搜尋、讀取或覆寫已�
   const id = randomUUID();
   const path = `/api/notes/${id}`;
   const original = opaqueEnvelope(1);
-  expect((await request.put(path, { headers: ownerHeaders, data: { ...original, courseId } })).status()).toBe(200);
+  expect((await request.put(path, { headers: ownerHeaders, data: { ...original, courseId, courseVersion: 1 } })).status()).toBe(200);
 
   const invalidHeaders: Record<string, string>[] = [{}, { Authorization: 'Bearer invalid-fixture-token' }];
   for (const headers of invalidHeaders) {
@@ -68,11 +69,11 @@ test('沒有有效擁有者身分時不能列出、搜尋、讀取或覆寫已�
     expect((await request.get('/api/notes/snapshot', { headers })).status()).toBe(401);
     expect((await request.post('/api/notes/search', { headers, data: { positions: [1] } })).status()).toBe(401);
     expect((await request.get(path, { headers })).status()).toBe(401);
-    expect((await request.put(path, { headers, data: { ...opaqueEnvelope(2), courseId } })).status()).toBe(401);
+    expect((await request.put(path, { headers, data: { ...opaqueEnvelope(2), courseId, courseVersion: 1 } })).status()).toBe(401);
   }
 
   const stored = await request.get(path, { headers: ownerHeaders });
-  expect(await stored.json()).toEqual({ id, version: 1, courseId, envelope: original });
+  expect(await stored.json()).toEqual({ id, version: 1, courseId, courseVersion: 1, courseStatus: 'active', envelope: original });
 });
 
 test('Worker 拒絕含非密文欄位的寫入，已存版本保持原樣', async ({ request }) => {
@@ -80,15 +81,15 @@ test('Worker 拒絕含非密文欄位的寫入，已存版本保持原樣', asyn
   const id = randomUUID();
   const path = `/api/notes/${id}`;
   const original = opaqueEnvelope(1);
-  expect((await request.put(path, { headers: ownerHeaders, data: { ...original, courseId } })).status()).toBe(200);
+  expect((await request.put(path, { headers: ownerHeaders, data: { ...original, courseId, courseVersion: 1 } })).status()).toBe(200);
 
   const invalidWrite = await request.put(path, {
     headers: ownerHeaders,
-    data: { ...opaqueEnvelope(2), courseId, summary: 'fixture-only plaintext' },
+    data: { ...opaqueEnvelope(2), courseId, courseVersion: 1, summary: 'fixture-only plaintext' },
   });
   expect(invalidWrite.status()).toBe(400);
   expect(await invalidWrite.json()).toEqual({ error: 'invalid_envelope' });
 
   const stored = await request.get(path, { headers: ownerHeaders });
-  expect(await stored.json()).toEqual({ id, version: 1, courseId, envelope: original });
+  expect(await stored.json()).toEqual({ id, version: 1, courseId, courseVersion: 1, courseStatus: 'active', envelope: original });
 });

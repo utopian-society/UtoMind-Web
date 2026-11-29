@@ -7,7 +7,8 @@
   import type { CardDocument } from './lib/card-content';
   import { loadCardRewriteSource, StaleCardSourceError, type CardRewriteSource } from './lib/card-generation';
   import { checkCardSources, type CardSourceCheck } from './lib/card-source-check';
-  import { CardChangedError, type CardRepository, type SavedCard } from './lib/cards';
+import { CardChangedError, type CardRepository, type SavedCard } from './lib/cards';
+  import { CourseChangedError } from './lib/courses';
   import type { NoteRepository } from './lib/notes';
 
   let { notes, cards, aiSettings, courseId, courseName, refreshCourseNames, backLabel, onclose }: {
@@ -52,12 +53,12 @@
     saving = true;
     saveError = null;
     try {
-      const source = await loadCardRewriteSource(notes, card.document.source);
+      const source = await loadCardRewriteSource(notes, card.document.source, card);
       editCard({ id: card.id, mode: 'rewrite', source });
     } catch (error) {
-      const message = error instanceof StaleCardSourceError
-        ? '改寫需要已完成的來源及卡片更新提醒。請重新整理卡庫。'
-        : '無法讀取改寫的來源筆記，請重試。';
+      let message = '無法讀取改寫的來源筆記，請重試。';
+      if (error instanceof CourseChangedError) message = '課程已變更，請重新整理卡庫。';
+      else if (error instanceof StaleCardSourceError) message = '改寫需要已完成的來源及卡片更新提醒。請重新整理卡庫。';
       saveError = { id: card.id, message };
     } finally {
       saving = false;
@@ -78,11 +79,16 @@
       const metadata = await cards.update(card, document, options);
       await showUpdatedCard({ ...metadata, document });
     } catch (error) {
-      const message = error instanceof CardChangedError
-        ? (editing === null
+      let message = '無法儲存卡片，請重試。';
+      if (error instanceof CourseChangedError) {
+        message = editing === null
+          ? '課程已變更，請重新整理卡庫。'
+          : '課程已變更，未儲存的草稿仍在這裡。可取回草稿後重新整理卡庫。';
+      } else if (error instanceof CardChangedError) {
+        message = editing === null
           ? '卡片已有新版本。請重新整理卡庫。'
-          : '卡片內容或複習進度已有新版本，未儲存的草稿仍在這裡。可取消編輯後重新整理卡庫。')
-        : '無法儲存卡片，請重試。';
+          : '卡片內容或複習進度已有新版本，未儲存的草稿仍在這裡。可取消編輯後重新整理卡庫。';
+      }
       saveError = { id: card.id, message };
     } finally {
       saving = false;
@@ -112,7 +118,8 @@
     <article aria-label={`卡片 ${card.id.slice(0, 8)}`}>
       <header>
         <h2>卡片 <code>{card.id.slice(0, 8)}</code></h2>
-        {#if card.lastReviewedAt === null}<span>可首次複習</span>{/if}
+        {#if card.courseStatus === 'graduated'}<span>已畢業 · 唯讀</span>
+        {:else if card.lastReviewedAt === null}<span>可首次複習</span>{/if}
       </header>
       {#if courseId === undefined}<p>課程：{courseName(card.courseId)}</p>{/if}
       {#if 'acknowledgedDocument' in entry}
@@ -139,15 +146,17 @@
           <ContentField label="正面" content={card.document.front} />
           <ContentField label="背面" content={card.document.back} />
         </div>
-        <div class="actions">
-          {#if 'acknowledgedDocument' in entry}
-            <button type="button" class="secondary-button" onclick={() => saveCard(card, entry.acknowledgedDocument)} disabled={saving || editing !== null}>保留原卡</button>
-            {#if entry.canRewrite}
-              <button type="button" class="secondary-button" onclick={() => openRewrite(card)} disabled={saving || editing !== null}>請 AI 建議改寫</button>
+        {#if card.courseStatus === 'active'}
+          <div class="actions">
+            {#if 'acknowledgedDocument' in entry}
+              <button type="button" class="secondary-button" onclick={() => saveCard(card, entry.acknowledgedDocument)} disabled={saving || editing !== null}>保留原卡</button>
+              {#if entry.canRewrite}
+                <button type="button" class="secondary-button" onclick={() => openRewrite(card)} disabled={saving || editing !== null}>請 AI 建議改寫</button>
+              {/if}
             {/if}
-          {/if}
-          <button type="button" class="secondary-button" onclick={() => editCard({ id: card.id, mode: 'manual' })} disabled={saving || editing !== null}>手動改卡</button>
-        </div>
+            <button type="button" class="secondary-button" onclick={() => editCard({ id: card.id, mode: 'manual' })} disabled={saving || editing !== null}>手動改卡</button>
+          </div>
+        {/if}
       {/if}
       {#if saveError?.id === card.id}<p role="alert">{saveError.message}</p>{/if}
     </article>

@@ -37,7 +37,7 @@ export function registerTodayReview() {
       await expect(page.getByText('此候選仍留在原分頁', { exact: true })).toBeVisible();
 
       const body = response.request().postDataJSON();
-      expect(Object.keys(body).sort()).toEqual(['courseId', 'envelope', 'notebookGeneration']);
+      expect(Object.keys(body).sort()).toEqual(['courseId', 'courseVersion', 'envelope', 'notebookGeneration']);
       expect(Object.keys(body.envelope).sort()).toEqual(['ciphertext', 'format', 'nonce']);
       const write = response.request().url() + response.request().postData();
       for (const privateValue of [noteId, rowId, answer, 'summary', requestId]) expect(write).not.toContain(privateValue);
@@ -84,7 +84,7 @@ export function registerTodayReview() {
       await page.getByRole('button', { name: '無法作答' }).click();
       const rated = await rating;
       expect(rated.status()).toBe(200);
-      const firstRating = { contentVersion: 1, scheduleVersion: 0, rating: 'again' };
+      const firstRating = { contentVersion: 1, scheduleVersion: 0, courseVersion: 1, rating: 'again' };
       expect(rated.request().postDataJSON()).toEqual(firstRating);
       const dueAt = reviewedAt + 60_000;
       const firstReview = { id: metadata.id, lastReviewedAt: reviewedAt, dueAt, scheduleVersion: 1 };
@@ -94,7 +94,7 @@ export function registerTodayReview() {
       const early = await other.request.get(duePath, { headers: ownerAt(dueAt - 1) });
       expect(await early.json()).toMatchObject({ cards: [], serverNow: dueAt - 1, nextDueAt: dueAt });
       const earlyRating = await other.request.post(reviewPath, {
-        headers: ownerAt(dueAt - 1), data: { contentVersion: 1, scheduleVersion: 1, rating: 'easy' },
+        headers: ownerAt(dueAt - 1), data: { contentVersion: 1, scheduleVersion: 1, courseVersion: 1, rating: 'easy' },
       });
       expect(earlyRating.status()).toBe(409);
 
@@ -108,20 +108,21 @@ export function registerTodayReview() {
         headers: ownerAt(dueAt), data: { ...firstRating, rating: 'easy' },
       });
       expect(stale.status()).toBe(409);
+      const cardFields = { courseId: body.courseId, courseVersion: 1, courseStatus: 'active', contentVersion: 1, envelope: body.envelope };
       const due = await other.request.get(duePath, { headers: ownerAt(dueAt) });
-      expect((await due.json()).cards).toContainEqual({ ...firstReview, courseId: body.courseId, contentVersion: 1, envelope: body.envelope });
+      expect((await due.json()).cards).toContainEqual({ ...firstReview, ...cardFields });
       const overdue = await other.request.get(duePath, { headers: ownerAt(dueAt + 86_400_000) });
-      expect((await overdue.json()).cards).toContainEqual({ ...firstReview, courseId: body.courseId, contentVersion: 1, envelope: body.envelope });
+      expect((await overdue.json()).cards).toContainEqual({ ...firstReview, ...cardFields });
 
       const ratings = await Promise.all([
-        page.request.post(reviewPath, { headers: ownerAt(dueAt), data: { contentVersion: 1, scheduleVersion: 1, rating: 'hard' } }),
-        other.request.post(reviewPath, { headers: ownerAt(dueAt), data: { contentVersion: 1, scheduleVersion: 1, rating: 'easy' } }),
+        page.request.post(reviewPath, { headers: ownerAt(dueAt), data: { contentVersion: 1, scheduleVersion: 1, courseVersion: 1, rating: 'hard' } }),
+        other.request.post(reviewPath, { headers: ownerAt(dueAt), data: { contentVersion: 1, scheduleVersion: 1, courseVersion: 1, rating: 'easy' } }),
       ]);
       expect(ratings.map((response) => response.status()).sort()).toEqual([200, 409]);
       const accepted = await ratings.find((response) => response.ok())!.json();
       expect(accepted).toMatchObject({ id: metadata.id, scheduleVersion: 2, lastReviewedAt: dueAt });
       const reloaded = await other.request.get('/api/cards', { headers: ownerAt(dueAt) });
-      expect((await reloaded.json()).cards).toContainEqual({ ...accepted, courseId: body.courseId, contentVersion: 1, envelope: body.envelope });
+      expect((await reloaded.json()).cards).toContainEqual({ ...accepted, ...cardFields });
     } finally {
       await other.close();
     }
@@ -163,7 +164,7 @@ export function registerTodayReview() {
         await page.getByRole('button', { name: action }).click();
         if (rating) {
           const rejected = await rating;
-          expect(rejected.request().postDataJSON()).toEqual({ contentVersion: 1, scheduleVersion: 0, rating: 'good' });
+          expect(rejected.request().postDataJSON()).toEqual({ contentVersion: 1, scheduleVersion: 0, courseVersion: 1, rating: 'good' });
           expect(rejected.status()).toBe(409);
         }
         await expect(page.getByText('這是新卡正面', { exact: true })).toBeVisible();

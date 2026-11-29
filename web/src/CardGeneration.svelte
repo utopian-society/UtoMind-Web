@@ -12,6 +12,7 @@
     loadCardRewriteSource, loadCardSource, StaleCardSourceError, type CardDraft, type CardQuote, type CardRewriteSource, type CardSource,
   } from './lib/card-generation';
   import { CardAlreadyExistsError, CardChangedError, NotebookChangedError, type CardRepository, type SavedCard } from './lib/cards';
+  import { CourseChangedError, type CourseReference } from './lib/courses';
   import type { NoteRepository } from './lib/notes';
   import { AiServiceError, relayUnavailable } from './lib/openai-client';
 
@@ -25,7 +26,7 @@
     notes: NoteRepository;
     cards: CardRepository;
     aiSettings?: AiSettingsRepository;
-    target: { noteId: string } | Rewrite;
+    target: { noteId: string; course: CourseReference } | Rewrite;
   } = $props();
   type Candidate = CardDraft & Readonly<{ id: string }>;
   const rewrite = $derived('card' in target ? target : null);
@@ -41,6 +42,7 @@
   let candidates = $state.raw<Candidate[]>([]);
   let replacement = $state.raw<CardDraft | null>(null);
   let sourceStale = $state(false);
+  let courseStale = $state(false);
   let busy = $state(false);
   let notice = $state('');
   let error = $state<string | AiServiceError>('');
@@ -53,6 +55,13 @@
     reply = '';
     candidates = [];
     replacement = null;
+  }
+
+  function staleCourse() {
+    courseStale = true;
+    error = rewrite
+      ? '課程已變更。請重新整理卡庫後再取得改寫建議。'
+      : '課程已變更。請重新開啟筆記後再產生候選卡片。';
   }
 
   function staleSource() {
@@ -73,7 +82,7 @@
   }
 
   function switchMode(next: 'manual' | 'api') {
-    if (mode === next || busy) return;
+    if (mode === next || busy || courseStale) return;
     mode = next;
     showSettings = false;
     clearSource();
@@ -84,10 +93,11 @@
   async function readCompleteSource() {
     try {
       return 'card' in target
-        ? await loadCardRewriteSource(notes, target.card.document.source)
-        : await loadCardSource(notes, target.noteId);
-    } catch {
-      error = rewrite
+        ? await loadCardRewriteSource(notes, target.card.document.source, target.card)
+        : await loadCardSource(notes, target.noteId, target.course);
+    } catch (failure) {
+      if (failure instanceof CourseChangedError) staleCourse();
+      else error = rewrite
         ? '無法讀取改寫的來源。請確認來源已完成且卡片仍有更新提醒。'
         : '無法讀取已完成的來源筆記。請確認最新版本已儲存並完成。';
       return null;
@@ -95,6 +105,7 @@
   }
 
   async function generate() {
+    if (busy || courseStale) return;
     // A manual action taken during the settings read is an explicit mode choice.
     mode ??= 'manual';
     busy = true;
@@ -123,6 +134,7 @@
   function showReplyError(failure: unknown) {
     if (lifetime.signal.aborted) return;
     if (failure instanceof StaleCardSourceError) staleSource();
+    else if (failure instanceof CourseChangedError) staleCourse();
     else if (failure instanceof InvalidCardReplyError) {
       error = apiMode
         ? 'AI 回覆的格式或來源引用不符合要求。請重試或改用手動模式。'
@@ -132,7 +144,7 @@
   }
 
   async function generateWithApi(settings: ConsentedAiSettings | null) {
-    if (!aiSettings || !settings || busy) return;
+    if (!aiSettings || !settings || busy || courseStale) return;
     busy = true;
     clearSource();
     notice = '';
@@ -163,7 +175,7 @@
   }
 
   async function evaluate() {
-    if (!source || busy || sourceStale) return;
+    if (!source || busy || sourceStale || courseStale) return;
     busy = true;
     candidates = [];
     replacement = null;
@@ -191,17 +203,18 @@
   }
 
   async function accept(candidate: Candidate) {
-    if (!source || busy) return;
+    if (!source || busy || courseStale) return;
     busy = true;
     notice = '';
     error = '';
     try {
       const document = await buildCardDocument(candidate, source);
-      await commitWithCardSource(notes, source, (generation, courseId) => cards.create(candidate.id, document, generation, courseId));
+      await commitWithCardSource(notes, source, (generation, course) => cards.create(candidate.id, document, generation, course));
       skip(candidate.id);
       notice = '卡片已認收，可到卡庫查看。';
     } catch (failure) {
       if (failure instanceof StaleCardSourceError) staleSource();
+      else if (failure instanceof CourseChangedError) staleCourse();
       else if (failure instanceof NotebookChangedError) error = '筆記正在更新，請重試認收。';
       else if (failure instanceof CardAlreadyExistsError) {
         skip(candidate.id);
@@ -215,7 +228,7 @@
   }
 
   async function adopt(sides: CardSides, resetProgress: boolean) {
-    if (!rewrite || !source || !replacement || busy || sourceStale) return;
+    if (!rewrite || !source || !replacement || busy || sourceStale || courseStale) return;
     const { card, onadopt } = rewrite;
     busy = true;
     notice = '';
@@ -229,6 +242,7 @@
       await onadopt({ ...metadata, document });
     } catch (failure) {
       if (failure instanceof StaleCardSourceError) staleSource();
+      else if (failure instanceof CourseChangedError) staleCourse();
       else if (failure instanceof NotebookChangedError) error = '筆記正在更新，請重試採用。';
       else if (failure instanceof CardChangedError) error = '卡片內容或複習進度已有新版本，建議仍在此頁。可放棄改寫後重新整理卡庫。';
       else error = '無法確認是否已採用改寫。請重試，或放棄後重新整理卡庫。';
@@ -242,8 +256,8 @@
   <h2>{heading}</h2>
   {#if aiSettings}
     <div class="modes" role="group" aria-label={rewrite ? '改寫方式' : '產卡方式'}>
-      <button type="button" class="secondary-button" aria-pressed={!apiMode} onclick={() => switchMode('manual')} disabled={busy}>手動模式</button>
-      <button type="button" class="secondary-button" aria-pressed={apiMode} onclick={() => switchMode('api')} disabled={busy || relayEnabled !== true}>API 模式</button>
+      <button type="button" class="secondary-button" aria-pressed={!apiMode} onclick={() => switchMode('manual')} disabled={busy || courseStale}>手動模式</button>
+      <button type="button" class="secondary-button" aria-pressed={apiMode} onclick={() => switchMode('api')} disabled={busy || courseStale || relayEnabled !== true}>API 模式</button>
       {#if !apiMode}
         <button type="button" class="secondary-button" onclick={() => showSettings = !showSettings} aria-expanded={showSettings} disabled={busy}>AI 連線設定</button>
       {/if}
@@ -253,7 +267,7 @@
     <AiConnectionSettings repository={aiSettings} visible={apiMode || showSettings} disabled={busy} onload={loadedSettings}>
       {#snippet children(settings)}
         {#if apiMode}
-          <button type="button" class="primary-button" onclick={() => generateWithApi(settings)} disabled={busy || !settings}>
+          <button type="button" class="primary-button" onclick={() => generateWithApi(settings)} disabled={busy || courseStale || !settings}>
             {rewrite ? '送出出題依據並請 AI 改寫' : '送出出題依據並產卡'}
           </button>
         {/if}
@@ -262,18 +276,18 @@
   {/if}
   {#if !apiMode}
     <p>複製提示詞到你選擇的 AI 聊天服務，再把回覆貼回此處。</p>
-    <button type="button" class="secondary-button" onclick={generate} disabled={busy}>產生純文字提示詞</button>
+    <button type="button" class="secondary-button" onclick={generate} disabled={busy || courseStale}>產生純文字提示詞</button>
     {#if prompt}
       <label>
         純文字提示詞
         <textarea readonly value={prompt} rows="8"></textarea>
       </label>
-      <button type="button" class="secondary-button" onclick={copyPrompt} disabled={busy || sourceStale}>複製提示詞</button>
+      <button type="button" class="secondary-button" onclick={copyPrompt} disabled={busy || sourceStale || courseStale}>複製提示詞</button>
       <label>
         AI 回覆
-        <textarea bind:value={reply} rows="6" disabled={busy} readonly={sourceStale}></textarea>
+        <textarea bind:value={reply} rows="6" disabled={busy} readonly={sourceStale || courseStale}></textarea>
       </label>
-      <button type="button" class="secondary-button" onclick={evaluate} disabled={busy || sourceStale || !reply.trim()}>驗證 AI 回覆</button>
+      <button type="button" class="secondary-button" onclick={evaluate} disabled={busy || sourceStale || courseStale || !reply.trim()}>驗證 AI 回覆</button>
     {/if}
   {/if}
   <AiErrorMessage {error} />
@@ -282,7 +296,7 @@
     {#if replacement}
       <article aria-label="改寫建議">
         <h3>改寫建議</h3>
-        <CardSourceEditor options={sourceOptions} sources={replacement.sources} disabled={busy || sourceStale} onedit={editReplacementSources} />
+        <CardSourceEditor options={sourceOptions} sources={replacement.sources} disabled={busy || sourceStale || courseStale} onedit={editReplacementSources} />
         <SavedCardEditor
           initial={replacement}
           saving={busy}
@@ -290,7 +304,7 @@
           oncancel={rewrite.oncancel}
           submitLabel="採用改寫"
           cancelLabel="放棄改寫"
-          submitDisabled={sourceStale || replacement.sources.length === 0}
+          submitDisabled={sourceStale || courseStale || replacement.sources.length === 0}
         />
       </article>
     {:else}
@@ -309,7 +323,7 @@
             type="button"
             class="primary-button"
             onclick={() => accept(candidate)}
-            disabled={candidate.sources.length === 0 || !hasCardContent(candidate.front) || !hasCardContent(candidate.back)}
+            disabled={courseStale || candidate.sources.length === 0 || !hasCardContent(candidate.front) || !hasCardContent(candidate.back)}
           >認收</button>
         </div>
       </fieldset>
