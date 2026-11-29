@@ -73,6 +73,8 @@ npm test -- --workers=1
 
 `npm test` 用 Playwright 啟動兩個本機 Wrangler（預設 `8787`、`8788`），使用獨立的測試 D1。並行跑多個 worktree 時，可用 `UTOMIND_FIXTURE_PORT` 和 `UTOMIND_EDGE_PORT` 分配不同連接埠。瀏覽器往返測試會檢查實際的請求、D1 紀錄，以及 `.artifacts/e2e-*/fixture.log`。
 
+實際雲端測試、用量及重現步驟見 [Workers Free 雙裝置驗收](docs/workers-free-acceptance.md)。
+
 ## 筆記介面
 
 | 路徑 | 介面 |
