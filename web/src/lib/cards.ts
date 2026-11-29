@@ -4,51 +4,78 @@ import { isUuidV4 } from './cornell';
 import { requestWorkspace, type WorkspaceRequest } from './workspace-request';
 
 /** Timestamps are Unix milliseconds; a null lastReviewedAt denotes a new card. */
-export type CardSchedule = Readonly<{ id: string; dueAt: number; lastReviewedAt: number | null }>;
+export type CardSchedule = Readonly<{
+  id: string;
+  dueAt: number;
+  lastReviewedAt: number | null;
+  scheduleVersion: number;
+}>;
 export type SavedCard = CardSchedule & Readonly<{ document: CardDocument }>;
+export type ReviewRating = 'again' | 'hard' | 'good' | 'easy';
+type DueCards = Readonly<{ cards: SavedCard[]; serverNow: number; nextDueAt: number | null }>;
 
 export interface CardRepository {
   list(): Promise<SavedCard[]>;
+  listDue(): Promise<DueCards>;
   create(id: string, document: CardDocument, notebookGeneration: number): Promise<CardSchedule>;
+  review(schedule: Pick<CardSchedule, 'id' | 'scheduleVersion'>, rating: ReviewRating): Promise<CardSchedule>;
 }
 
 export class NotebookChangedError extends Error {}
 export class CardAlreadyExistsError extends Error {}
+export class ReviewUnavailableError extends Error {}
 
-function isTimestamp(value: unknown): value is number {
+function isNonNegativeInteger(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 }
 
 function readSchedule(value: unknown): CardSchedule {
   if (typeof value !== 'object' || value === null
     || !('id' in value) || !isUuidV4(value.id)
-    || !('dueAt' in value) || !isTimestamp(value.dueAt)
-    || !('lastReviewedAt' in value) || (value.lastReviewedAt !== null && !isTimestamp(value.lastReviewedAt))) {
+    || !('dueAt' in value) || !isNonNegativeInteger(value.dueAt)
+    || !('lastReviewedAt' in value) || (value.lastReviewedAt !== null && !isNonNegativeInteger(value.lastReviewedAt))
+    || !('scheduleVersion' in value) || !isNonNegativeInteger(value.scheduleVersion)) {
     throw new Error('Invalid card metadata');
   }
-  return { id: value.id, dueAt: value.dueAt, lastReviewedAt: value.lastReviewedAt };
+  return { id: value.id, dueAt: value.dueAt, lastReviewedAt: value.lastReviewedAt, scheduleVersion: value.scheduleVersion };
 }
 
 export function createCardRepository(
   dataKey: CryptoKey,
   request: WorkspaceRequest = (path, init) => fetch(path, init),
 ): CardRepository {
+  function readCards(result: unknown): Promise<SavedCard[]> {
+    if (typeof result !== 'object' || result === null || !('cards' in result) || !Array.isArray(result.cards)) {
+      throw new Error('Invalid card list');
+    }
+    return Promise.all(Array.from(result.cards, async (entry: unknown) => {
+      if (typeof entry !== 'object' || entry === null || !('envelope' in entry)) {
+        throw new Error('Invalid saved card');
+      }
+      const schedule = readSchedule(entry);
+      const decoded = await decryptJson(dataKey, `card:${schedule.id}`, entry.envelope);
+      return { ...schedule, document: readCardDocument(decoded) };
+    }));
+  }
+
   return {
     async list() {
       const response = await requestWorkspace(request, '/api/cards');
       if (!response.ok) throw new Error('Could not read card library');
+      return readCards(await response.json());
+    },
+
+    async listDue() {
+      const response = await requestWorkspace(request, '/api/cards/due');
+      if (!response.ok) throw new Error('Could not read due cards');
       const result: unknown = await response.json();
-      if (typeof result !== 'object' || result === null || !('cards' in result) || !Array.isArray(result.cards)) {
-        throw new Error('Invalid card list');
+      if (typeof result !== 'object' || result === null
+        || !('serverNow' in result) || !isNonNegativeInteger(result.serverNow)
+        || !('nextDueAt' in result) || (result.nextDueAt !== null
+          && (!isNonNegativeInteger(result.nextDueAt) || result.nextDueAt <= result.serverNow))) {
+        throw new Error('Invalid due card metadata');
       }
-      return Promise.all(Array.from(result.cards, async (entry: unknown) => {
-        if (typeof entry !== 'object' || entry === null || !('envelope' in entry)) {
-          throw new Error('Invalid saved card');
-        }
-        const schedule = readSchedule(entry);
-        const decoded = await decryptJson(dataKey, `card:${schedule.id}`, entry.envelope);
-        return { ...schedule, document: readCardDocument(decoded) };
-      }));
+      return { cards: await readCards(result), serverNow: result.serverNow, nextDueAt: result.nextDueAt };
     },
 
     async create(id, document, notebookGeneration) {
@@ -67,6 +94,22 @@ export function createCardRepository(
       if (!response.ok) throw new Error('Could not save card');
       const schedule = readSchedule(await response.json());
       if (schedule.id !== id) throw new Error('Card response does not match');
+      return schedule;
+    },
+
+    async review({ id, scheduleVersion }, rating) {
+      if (!isUuidV4(id)) throw new Error('Invalid card ID');
+      const response = await requestWorkspace(request, `/api/cards/${id}/review`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ scheduleVersion, rating }),
+      });
+      if (response.status === 409) throw new ReviewUnavailableError();
+      if (!response.ok) throw new Error('Could not save review rating');
+      const schedule = readSchedule(await response.json());
+      if (schedule.id !== id || schedule.scheduleVersion !== scheduleVersion + 1) {
+        throw new Error('Review response does not match');
+      }
       return schedule;
     },
   };

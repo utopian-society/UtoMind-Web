@@ -1,21 +1,32 @@
+mod review;
 mod store;
 
 use crate::VerifiedOwner;
 use crate::http::{ApiResult, Envelope, MAX_SAFE_JS_INTEGER, Problem, is_uuid_v4, read_json};
+use review::Rating;
 use serde::Deserialize;
 use serde_json::json;
 use store::CardStore;
 use worker::{Env, Method, Request, Response};
 
 const CARDS_PATH: &str = "/api/cards";
+const DUE_PATH: &str = "/api/cards/due";
 const CARD_PREFIX: &str = "/api/cards/";
 const MAX_ACCEPTANCE_BYTES: usize = 256 * 1024;
+const MAX_REVIEW_BYTES: usize = 256;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Acceptance {
     envelope: Envelope,
     notebook_generation: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ReviewSubmission {
+    schedule_version: u64,
+    rating: Rating,
 }
 
 pub(crate) fn matches(path: &str) -> bool {
@@ -26,6 +37,7 @@ pub(crate) async fn route(
     mut request: Request,
     env: &Env,
     _owner: VerifiedOwner,
+    now: impl FnOnce() -> u64,
 ) -> ApiResult<Response> {
     let path = request.path();
     if path == CARDS_PATH {
@@ -35,11 +47,40 @@ pub(crate) async fn route(
         let cards = CardStore::new(env.d1("DB")?).list().await?;
         return Ok(Response::from_json(&json!({ "cards": cards }))?);
     }
+    if path == DUE_PATH {
+        if request.method() != Method::Get {
+            return Err(Problem::MethodNotAllowed("GET"));
+        }
+        let now = now();
+        let (cards, next_due_at) = CardStore::new(env.d1("DB")?).due(now).await?;
+        return Ok(Response::from_json(&json!({
+            "cards": cards,
+            "serverNow": now,
+            "nextDueAt": next_due_at,
+        }))?);
+    }
 
-    let id = path
-        .strip_prefix(CARD_PREFIX)
-        .filter(|id| is_uuid_v4(id))
-        .ok_or(Problem::NotFound)?;
+    let suffix = path.strip_prefix(CARD_PREFIX).ok_or(Problem::NotFound)?;
+    if let Some(id) = suffix.strip_suffix("/review").filter(|id| is_uuid_v4(id)) {
+        if request.method() != Method::Post {
+            return Err(Problem::MethodNotAllowed("POST"));
+        }
+        let submission: ReviewSubmission =
+            read_json(&mut request, MAX_REVIEW_BYTES, Problem::InvalidReview).await?;
+        if submission.schedule_version > MAX_SAFE_JS_INTEGER {
+            return Err(Problem::InvalidReview);
+        }
+        let schedule = CardStore::new(env.d1("DB")?)
+            .review(id, submission.schedule_version, now(), submission.rating)
+            .await?
+            .ok_or(Problem::ReviewUnavailable)?;
+        return Ok(Response::from_json(&schedule)?);
+    }
+
+    if !is_uuid_v4(suffix) {
+        return Err(Problem::NotFound);
+    }
+    let id = suffix;
     if request.method() != Method::Put {
         return Err(Problem::MethodNotAllowed("PUT"));
     }
@@ -51,7 +92,12 @@ pub(crate) async fn route(
     }
     let store = CardStore::new(env.d1("DB")?);
     if let Some(card) = store
-        .insert(id, &acceptance.envelope, acceptance.notebook_generation)
+        .insert(
+            id,
+            &acceptance.envelope,
+            acceptance.notebook_generation,
+            now(),
+        )
         .await?
     {
         return Ok(Response::from_json(&card)?.with_status(201));
