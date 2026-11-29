@@ -9,9 +9,18 @@ const LEGACY_CONTENT_EXISTS: &str = "EXISTS (SELECT 1 FROM notes WHERE course_id
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
-enum CourseStatus {
+pub(crate) enum CourseStatus {
     Active,
     Graduated,
+}
+
+impl CourseStatus {
+    fn as_str(&self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Graduated => "graduated",
+        }
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -33,6 +42,12 @@ pub(super) struct StoredCourse {
     #[serde(flatten)]
     metadata: CourseVersion,
     envelope: Envelope,
+}
+
+impl StoredCourse {
+    pub fn version(&self) -> u64 {
+        self.metadata.version
+    }
 }
 
 #[derive(Serialize)]
@@ -116,17 +131,41 @@ impl CourseStore {
         row.map(CourseRow::into_course).transpose()
     }
 
-    pub async fn migrate(&self, id: &str, envelope: &Envelope) -> Result<()> {
+    pub async fn change_status(
+        &self,
+        id: &str,
+        status: CourseStatus,
+        base_version: u64,
+    ) -> Result<Option<StoredCourse>> {
+        let row: Option<CourseRow> = self
+            .0
+            .prepare(
+                "UPDATE courses SET status = ?2, version = version + 1
+             WHERE id = ?1 AND status <> ?2 AND version = ?3
+             RETURNING id, status, version, envelope",
+            )
+            .bind(&[
+                id.into(),
+                status.as_str().into(),
+                (base_version as f64).into(),
+            ])?
+            .first(None)
+            .await?;
+        row.map(CourseRow::into_course).transpose()
+    }
+
+    pub async fn migrate(&self, id: &str, envelope: &Envelope) -> Result<bool> {
         let envelope = serde_json::to_string(envelope)
             .map_err(|_| Error::RustError("Could not serialize course envelope".into()))?;
         // D1 serializes this batch as a transaction. After one successful batch
         // there are no unassigned rows, so retries do not create another course.
-        self.0
+        let results = self
+            .0
             .batch(vec![
                 self.0
                     .prepare(format!(
                         "INSERT INTO courses (id, status, version, envelope)
-                 SELECT ?1, 'active', 1, ?2 WHERE {LEGACY_CONTENT_EXISTS}"
+                  SELECT ?1, 'active', 1, ?2 WHERE {LEGACY_CONTENT_EXISTS} RETURNING id"
                     ))
                     .bind(&[id.into(), envelope.into()])?,
                 self.0
@@ -137,6 +176,9 @@ impl CourseStore {
                     .bind(&[id.into()])?,
             ])
             .await?;
-        Ok(())
+        let [inserted, ..] = results.as_slice() else {
+            return Err(Error::RustError("Could not assign legacy content".into()));
+        };
+        Ok(!inserted.results::<serde_json::Value>()?.is_empty())
     }
 }

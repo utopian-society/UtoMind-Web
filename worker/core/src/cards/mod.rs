@@ -2,8 +2,12 @@ mod review;
 mod store;
 
 use crate::VerifiedOwner;
-use crate::courses::{COURSE_ID_WRITE_BYTES, course_filter};
-use crate::http::{ApiResult, Envelope, MAX_SAFE_JS_INTEGER, Problem, is_uuid_v4, read_json};
+use crate::courses::{
+    COURSE_ID_WRITE_BYTES, COURSE_VERSION_WRITE_BYTES, course_filter, is_course_version,
+};
+use crate::http::{
+    ApiResult, Envelope, MAX_SAFE_JS_INTEGER, MAX_VERSION_DIGITS, Problem, is_uuid_v4, read_json,
+};
 use review::Rating;
 use serde::Deserialize;
 use serde_json::json;
@@ -14,13 +18,14 @@ const CARDS_PATH: &str = "/api/cards";
 const DUE_PATH: &str = "/api/cards/due";
 const CARD_PREFIX: &str = "/api/cards/";
 const MAX_CARD_WRITE_BYTES: usize = 256 * 1024;
-const MAX_CARD_ACCEPT_BYTES: usize = MAX_CARD_WRITE_BYTES + COURSE_ID_WRITE_BYTES;
+const MAX_CARD_ACCEPT_BYTES: usize =
+    MAX_CARD_WRITE_BYTES + COURSE_ID_WRITE_BYTES + COURSE_VERSION_WRITE_BYTES;
 // Preserve the maximum ciphertext of a minimal PATCH as CAS metadata grows.
 const MAX_EDIT_CIPHERTEXT_BYTES: usize = MAX_CARD_WRITE_BYTES
     - r#"{"baseVersion":1,"envelope":{"format":1,"nonce":"AAAAAAAAAAAAAAAA","ciphertext":""}}"#
         .len();
-const MAX_VERSION_DIGITS: usize = MAX_SAFE_JS_INTEGER.ilog10() as usize + 1;
 const MAX_CARD_EDIT_BYTES: usize = MAX_CARD_WRITE_BYTES
+    + COURSE_VERSION_WRITE_BYTES
     + (MAX_VERSION_DIGITS - 1)
     + r#","notebookGeneration":"#.len()
     + MAX_VERSION_DIGITS
@@ -34,12 +39,14 @@ struct Acceptance {
     envelope: Envelope,
     notebook_generation: u64,
     course_id: String,
+    course_version: u64,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct CardEdit {
     base_version: u64,
+    course_version: u64,
     envelope: Envelope,
     notebook_generation: Option<u64>,
     reset_schedule_version: Option<u64>,
@@ -50,6 +57,7 @@ struct CardEdit {
 struct ReviewSubmission {
     content_version: u64,
     schedule_version: u64,
+    course_version: u64,
     rating: Rating,
 }
 
@@ -96,6 +104,7 @@ pub(crate) async fn route(
             read_json(&mut request, MAX_REVIEW_BYTES, Problem::InvalidReview).await?;
         if !(1..=MAX_SAFE_JS_INTEGER).contains(&submission.content_version)
             || submission.schedule_version >= MAX_SAFE_JS_INTEGER
+            || !is_course_version(submission.course_version)
         {
             return Err(Problem::InvalidReview);
         }
@@ -118,6 +127,7 @@ pub(crate) async fn route(
         }
         if !edit.envelope.is_supported()
             || !(1..MAX_SAFE_JS_INTEGER).contains(&edit.base_version)
+            || !is_course_version(edit.course_version)
             || edit
                 .notebook_generation
                 .is_some_and(|generation| generation > MAX_SAFE_JS_INTEGER)
@@ -136,6 +146,9 @@ pub(crate) async fn route(
         {
             return Err(Problem::NotebookChanged);
         }
+        if !store.course_matches(id, edit.course_version).await? {
+            return Err(Problem::CourseChanged);
+        }
         return Err(Problem::CardChanged);
     }
     if request.method() != Method::Put {
@@ -151,20 +164,11 @@ pub(crate) async fn route(
     if !acceptance.envelope.is_supported() || acceptance.notebook_generation > MAX_SAFE_JS_INTEGER {
         return Err(Problem::InvalidEnvelope);
     }
-    if !is_uuid_v4(&acceptance.course_id) {
+    if !is_uuid_v4(&acceptance.course_id) || !is_course_version(acceptance.course_version) {
         return Err(Problem::InvalidCourse);
     }
     let store = CardStore::new(env.d1("DB")?);
-    if let Some(card) = store
-        .insert(
-            id,
-            &acceptance.course_id,
-            &acceptance.envelope,
-            acceptance.notebook_generation,
-            now(),
-        )
-        .await?
-    {
+    if let Some(card) = store.insert(id, &acceptance, now()).await? {
         return Ok(Response::from_json(&card)?.with_status(201));
     }
     if store.exists(id).await? {

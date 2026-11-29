@@ -4,12 +4,12 @@
   import NoteEditor from './NoteEditor.svelte';
   import type { AiSettingsRepository } from './lib/ai-settings';
   import type { CardRepository } from './lib/cards';
-  import { newCornellNote, type CornellNote } from './lib/cornell';
+  import { newCornellNote } from './lib/cornell';
   import type { Course } from './lib/courses';
   import { canSearchNotes } from './lib/note-search';
-  import type { NoteListEntry, NoteRepository } from './lib/notes';
+  import type { NoteListEntry, NoteRepository, SavedNote } from './lib/notes';
 
-  let { course, notes, cards, aiSettings, courseName, refreshCourseNames, visible, onoverview, busy, actions, management }: {
+  let { course, notes, cards, aiSettings, courseName, refreshCourseNames, visible, onoverview, ongraduate, busy, actions, management }: {
     course: Course;
     notes: NoteRepository;
     cards?: CardRepository;
@@ -18,6 +18,7 @@
     refreshCourseNames: () => Promise<void>;
     visible: boolean;
     onoverview: () => void;
+    ongraduate: (base: Pick<Course, 'id' | 'version'>) => Promise<void>;
     busy: boolean;
     actions: Snippet<[boolean]>;
     management: Snippet;
@@ -26,7 +27,7 @@
   let loadingList = $state(true);
   let openingId = $state<string | null>(null);
   let error = $state('');
-  let active = $state.raw<{ id: string; courseId: string; version: number | null; document: CornellNote } | null>(null);
+  let active = $state.raw<(Omit<SavedNote, 'version'> & { version: number | null }) | null>(null);
   let searchText = $state('');
   let searchAll = $state(false);
   let submittedQuery = $state<{ text: string; all: boolean } | null>(null);
@@ -82,7 +83,10 @@
   }
 
   function createNote() {
-    active = { id: crypto.randomUUID(), courseId: course.id, version: null, document: newCornellNote() };
+    active = {
+      id: crypto.randomUUID(), version: null, document: newCornellNote(),
+      courseId: course.id, courseVersion: course.version, courseStatus: course.status,
+    };
   }
 
   function closeNote() {
@@ -92,9 +96,12 @@
 </script>
 
 {#if active && visible}
-  <NoteEditor initial={active} save={notes.save} remove={notes.remove} onclose={closeNote}>
+  {@const opened = active}
+  <NoteEditor initial={opened} courseLabel={courseName(opened.courseId)} save={notes.save} remove={notes.remove} onclose={closeNote}
+    ongraduate={() => ongraduate({ id: opened.courseId, version: opened.courseVersion })}>
     {#snippet cardGeneration(id: string)}
-      {#if cards}<CardGeneration {notes} {cards} {aiSettings} target={{ noteId: id }} />{/if}
+      {#if cards}<CardGeneration {notes} {cards} {aiSettings}
+        target={{ noteId: id, course: { courseId: opened.courseId, courseVersion: opened.courseVersion } }} />{/if}
     {/snippet}
   </NoteEditor>
 {:else if visible}

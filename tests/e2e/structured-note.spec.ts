@@ -18,10 +18,11 @@ test('筆記儲存拒絕非法結構，原密文與已存版本仍可讀取', as
   const id = randomUUID();
   const path = `/api/notes/${id}`;
   const document = newCornellNote();
-  await notes.save(id, document, courseId);
+  const course = { courseId, courseVersion: 1 };
+  await notes.save(id, document, course);
   const original = await (await request.get(path, { headers: ownerHeaders })).json();
 
-  await expect(notes.save(id, { ...document, rows: [] }, courseId)).rejects.toThrow('Invalid Cornell note');
+  await expect(notes.save(id, { ...document, rows: [] }, course)).rejects.toThrow('Invalid Cornell note');
   const invalidRecalls: StructuredContent[] = [
     [{ id: 'table', type: 'table', rows: [
       [{ id: 'a', text: '先前資料' }],
@@ -30,12 +31,12 @@ test('筆記儲存拒絕非法結構，原密文與已存版本仍可讀取', as
     [{ id: 'list', type: 'list', items: [{ id: 'entry', text: '第一項' }, { id: 'entry', text: '重複 ID' }] }],
   ];
   for (const recall of invalidRecalls) {
-    await expect(notes.save(id, { ...document, rows: [{ ...document.rows[0], recall }] }, courseId))
+    await expect(notes.save(id, { ...document, rows: [{ ...document.rows[0], recall }] }, course))
       .rejects.toThrow('Invalid structured content');
   }
 
   expect(await (await request.get(path, { headers: ownerHeaders })).json()).toEqual(original);
-  expect(await notes.load(id)).toEqual({ id, version: 1, courseId, document });
+  expect(await notes.load(id)).toEqual({ id, version: 1, ...course, courseStatus: 'active', document });
 });
 
 test('解密後拒絕未定義的內容區塊類型', async ({ baseURL, request }) => {
@@ -48,7 +49,7 @@ test('解密後拒絕未定義的內容區塊類型', async ({ baseURL, request 
   const id = randomUUID();
   const document = { ...newCornellNote(), summary: [{ id: 'markup', type: 'html', html: '<em>文字</em>' }] };
   const envelope = await encryptJson(keys.dataKey, `cornell-note:${id}`, document);
-  expect((await request.put(`/api/notes/${id}`, { headers: ownerHeaders, data: { ...envelope, courseId } })).ok()).toBe(true);
+  expect((await request.put(`/api/notes/${id}`, { headers: ownerHeaders, data: { ...envelope, courseId, courseVersion: 1 } })).ok()).toBe(true);
 
   await expect(notes.load(id)).rejects.toThrow('Invalid structured content block');
 });
@@ -68,7 +69,7 @@ test('第 2 版筆記保留結構與 ID，在新版讀取時仍須確認完成',
   };
   const legacy = { schemaVersion: 2, rows: [legacyRow], summary: [{ id: 'summary-block', type: 'paragraph', text: '平方' }] };
   const envelope = await encryptJson(keys.dataKey, `cornell-note:${id}`, legacy);
-  expect((await request.put(`/api/notes/${id}`, { headers: ownerHeaders, data: { ...envelope, courseId } })).ok()).toBe(true);
+  expect((await request.put(`/api/notes/${id}`, { headers: ownerHeaders, data: { ...envelope, courseId, courseVersion: 1 } })).ok()).toBe(true);
 
   const saved = await notes.load(id);
   expect(saved.document).toEqual({
@@ -98,13 +99,13 @@ test('只有指紋的舊已完成筆記仍可出題，儲存空白列保留同�
     confirmation: createHash('sha256').update(JSON.stringify(evidence)).digest('hex'),
   };
   const envelope = await encryptJson(keys.dataKey, `cornell-note:${id}`, legacy);
-  expect((await request.put(`/api/notes/${id}`, { headers: ownerHeaders, data: { ...envelope, courseId } })).ok()).toBe(true);
+  expect((await request.put(`/api/notes/${id}`, { headers: ownerHeaders, data: { ...envelope, courseId, courseVersion: 1 } })).ok()).toBe(true);
 
   const saved = await notes.load(id);
   expect(saved.document.step).toBe('summary');
   const source = await getQuestionSource(saved);
   expect(source).toMatchObject({ ...evidence, completionVersion: expect.any(String) });
-  await notes.save(id, { ...saved.document, rows: [...saved.document.rows, newCornellRow()] }, courseId);
+  await notes.save(id, { ...saved.document, rows: [...saved.document.rows, newCornellRow()] }, saved);
   expect(await getQuestionSource(await notes.load(id))).toMatchObject({ ...evidence, completionVersion: source!.completionVersion });
 });
 
@@ -126,7 +127,7 @@ test('舊筆記可搜尋、保留筆記列與回想作答，續編後可搜尋�
   const scope = `cornell-note:${id}`;
   const legacy = { schemaVersion: 1, rows: [{ id: rowId, cue, recall }], summary };
   const envelope = await encryptJson(key, scope, legacy);
-  expect((await request.put(path, { headers: ownerHeaders, data: { ...envelope, courseId } })).ok()).toBe(true);
+  expect((await request.put(path, { headers: ownerHeaders, data: { ...envelope, courseId, courseVersion: 1 } })).ok()).toBe(true);
 
   await courseButton(page, courseName).click();
   const open = page.getByRole('button', { name: `開啟 Cornell 筆記 ${id.slice(0, 8)}` });

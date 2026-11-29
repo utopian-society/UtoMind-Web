@@ -1,5 +1,6 @@
 use super::review::schedule_review;
-use super::{CardEdit, ReviewSubmission};
+use super::{Acceptance, CardEdit, ReviewSubmission};
+use crate::courses::CourseMembership;
 use crate::http::Envelope;
 use fsrs::MemoryState;
 use serde::{Deserialize, Serialize};
@@ -7,6 +8,13 @@ use worker::wasm_bindgen::JsValue;
 use worker::{D1Database, D1Result, Error, Result};
 
 pub(super) struct CardStore(D1Database);
+
+const STORED_CARDS: &str =
+    "SELECT cards.id, due_at, last_reviewed_at, schedule_version, content_version,
+    course_id, cards.envelope, courses.status AS course_status, courses.version AS course_version
+    FROM cards JOIN courses ON courses.id = cards.course_id";
+const REVIEW_GUARD: &str = "id = ?1 AND content_version = ?2 AND schedule_version = ?3 AND due_at <= ?4
+    AND EXISTS (SELECT 1 FROM courses WHERE id = cards.course_id AND status = 'active' AND version = ?5)";
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all(serialize = "camelCase"))]
@@ -24,6 +32,8 @@ pub(super) struct CardMetadata {
     schedule: CardSchedule,
     content_version: u64,
     course_id: String,
+    #[serde(flatten)]
+    course: CourseMembership,
 }
 
 #[derive(Deserialize)]
@@ -99,15 +109,14 @@ impl CardStore {
 
     pub async fn list(&self, course_id: Option<&str>) -> Result<Vec<StoredCard>> {
         let statement = if let Some(course_id) = course_id {
-            self.0.prepare(
-                "SELECT id, due_at, last_reviewed_at, schedule_version, content_version, course_id, envelope
-                 FROM cards WHERE course_id = ?1 ORDER BY rowid DESC",
-            ).bind(&[course_id.into()])?
+            self.0
+                .prepare(format!(
+                    "{STORED_CARDS} WHERE course_id = ?1 ORDER BY cards.rowid DESC"
+                ))
+                .bind(&[course_id.into()])?
         } else {
-            self.0.prepare(
-                "SELECT id, due_at, last_reviewed_at, schedule_version, content_version, course_id, envelope
-                 FROM cards WHERE course_id IS NOT NULL ORDER BY rowid DESC",
-            )
+            self.0
+                .prepare(format!("{STORED_CARDS} ORDER BY cards.rowid DESC"))
         };
         let result = statement.all().await?;
         read_cards(&result)
@@ -118,13 +127,13 @@ impl CardStore {
             .0
             .batch(vec![
                 self.0
-                    .prepare(
-                        "SELECT id, due_at, last_reviewed_at, schedule_version, content_version, course_id, envelope
-                         FROM cards WHERE due_at <= ?1 AND course_id IS NOT NULL ORDER BY due_at, id",
-                    )
+                    .prepare(format!(
+                        "{STORED_CARDS} WHERE due_at <= ?1 AND courses.status = 'active' ORDER BY due_at, cards.id",
+                    ))
                     .bind(&[(now as f64).into()])?,
                 self.0
-                    .prepare("SELECT due_at FROM cards WHERE due_at > ?1 AND course_id IS NOT NULL ORDER BY due_at LIMIT 1")
+                    .prepare("SELECT due_at FROM cards JOIN courses ON courses.id = cards.course_id
+                              WHERE due_at > ?1 AND courses.status = 'active' ORDER BY due_at LIMIT 1")
                     .bind(&[(now as f64).into()])?,
             ])
             .await?;
@@ -141,20 +150,19 @@ impl CardStore {
     pub async fn insert(
         &self,
         id: &str,
-        course_id: &str,
-        envelope: &Envelope,
-        notebook_generation: u64,
+        acceptance: &Acceptance,
         now: u64,
     ) -> Result<Option<CardSchedule>> {
-        let envelope = serde_json::to_string(envelope)
+        let envelope = serde_json::to_string(&acceptance.envelope)
             .map_err(|_| Error::RustError("Could not serialize envelope".into()))?;
         // The browser verifies the source and its course from one notebook snapshot.
-        // Bind only the generation and course ID so the source ID stays encrypted.
+        // Bind only the notebook generation and course metadata so the source ID stays encrypted.
         self.0
             .prepare(
                 "INSERT INTO cards (id, envelope, due_at, course_id)
                  SELECT ?1, ?2, ?3, courses.id FROM notebook_clock CROSS JOIN courses
-                 WHERE singleton = 1 AND generation = ?4 AND courses.id = ?5 AND courses.status = 'active'
+                  WHERE singleton = 1 AND generation = ?4 AND courses.id = ?5 AND courses.status = 'active'
+                    AND courses.version = ?6
                  ON CONFLICT(id) DO NOTHING
                  RETURNING id, due_at, last_reviewed_at, schedule_version",
             )
@@ -162,8 +170,9 @@ impl CardStore {
                 id.into(),
                 envelope.into(),
                 (now as f64).into(),
-                (notebook_generation as f64).into(),
-                course_id.into(),
+                (acceptance.notebook_generation as f64).into(),
+                acceptance.course_id.as_str().into(),
+                (acceptance.course_version as f64).into(),
             ])?
             .first(None)
             .await
@@ -180,14 +189,14 @@ impl CardStore {
             (submission.content_version as f64).into(),
             (submission.schedule_version as f64).into(),
             (reviewed_at as f64).into(),
+            (submission.course_version as f64).into(),
         ];
         let current: Option<ReviewRow> = self
             .0
-            .prepare(
+            .prepare(format!(
                 "SELECT last_reviewed_at, fsrs_stability, fsrs_difficulty, fsrs_stability_fast
-                  FROM cards WHERE id = ?1 AND content_version = ?2 AND schedule_version = ?3 AND due_at <= ?4
-                    AND course_id IS NOT NULL",
-            )
+                  FROM cards WHERE {REVIEW_GUARD}",
+            ))
             .bind(&guard)?
             .first(None)
             .await?;
@@ -197,21 +206,27 @@ impl CardStore {
         let next = schedule_review(current.previous()?, reviewed_at, submission.rating)
             .map_err(|_| Error::RustError("Could not schedule review".into()))?;
 
-        // A competing edit, review, or reset can advance a version after the SELECT.
-        let [card_id, content_version, schedule_version, review_time] = guard;
+        // Recheck all versions and course eligibility in the same statement as the FSRS write.
+        let [
+            card_id,
+            content_version,
+            schedule_version,
+            review_time,
+            course_version,
+        ] = guard;
         self.0
-            .prepare(
-                "UPDATE cards SET due_at = ?5, last_reviewed_at = ?4, schedule_version = schedule_version + 1,
-                     fsrs_stability = ?6, fsrs_difficulty = ?7, fsrs_stability_fast = ?8
-                  WHERE id = ?1 AND content_version = ?2 AND schedule_version = ?3 AND due_at <= ?4
-                    AND course_id IS NOT NULL
+            .prepare(format!(
+                "UPDATE cards SET due_at = ?6, last_reviewed_at = ?4, schedule_version = schedule_version + 1,
+                     fsrs_stability = ?7, fsrs_difficulty = ?8, fsrs_stability_fast = ?9
+                  WHERE {REVIEW_GUARD}
                  RETURNING id, due_at, last_reviewed_at, schedule_version",
-            )
+            ))
             .bind(&[
                 card_id,
                 content_version,
                 schedule_version,
                 review_time,
+                course_version,
                 (next.due_at as f64).into(),
                 f64::from(next.memory.stability).into(),
                 f64::from(next.memory.difficulty).into(),
@@ -241,9 +256,10 @@ impl CardStore {
                      fsrs_difficulty = CASE WHEN ?4 IS NULL THEN fsrs_difficulty END,
                      fsrs_stability_fast = CASE WHEN ?4 IS NULL THEN fsrs_stability_fast END
                   WHERE id = ?1 AND content_version = ?3 AND (?4 IS NULL OR schedule_version = ?4)
-                    AND course_id IS NOT NULL
                     AND (?6 IS NULL OR EXISTS (SELECT 1 FROM notebook_clock WHERE singleton = 1 AND generation = ?6))
-                  RETURNING id, due_at, last_reviewed_at, schedule_version, content_version, course_id",
+                    AND EXISTS (SELECT 1 FROM courses WHERE id = cards.course_id AND status = 'active' AND version = ?7)
+                  RETURNING id, due_at, last_reviewed_at, schedule_version, content_version, course_id,
+                    ?7 AS course_version, 'active' AS course_status",
             )
             .bind(&[
                 id.into(),
@@ -252,9 +268,23 @@ impl CardStore {
                 edit.reset_schedule_version.map_or(JsValue::NULL, |version| (version as f64).into()),
                 (now as f64).into(),
                 edit.notebook_generation.map_or(JsValue::NULL, |generation| (generation as f64).into()),
+                (edit.course_version as f64).into(),
             ])?
             .first(None)
             .await
+    }
+
+    pub async fn course_matches(&self, id: &str, version: u64) -> Result<bool> {
+        let present: Option<u8> = self
+            .0
+            .prepare(
+                "SELECT 1 AS present FROM cards JOIN courses ON courses.id = cards.course_id
+             WHERE cards.id = ?1 AND courses.status = 'active' AND courses.version = ?2",
+            )
+            .bind(&[id.into(), (version as f64).into()])?
+            .first(Some("present"))
+            .await?;
+        Ok(present.is_some())
     }
 
     pub async fn notebook_generation_matches(&self, generation: u64) -> Result<bool> {

@@ -4,46 +4,50 @@ import {
 import { changedCardReferences } from './card-source-check';
 import { NotebookChangedError } from './cards';
 import { getQuestionSource, type QuestionBlock, type QuestionSource } from './cornell-review';
+import { CourseChangedError, type CourseReference } from './courses';
 import type { NoteRepository } from './notes';
 
 export type CardQuote = Readonly<{ id: string; quote: string }>;
 export type CardDraft = CardSides & Readonly<{ sources: readonly CardQuote[] }>;
 export type CardSourceOption = Readonly<{ id: string; label: string; passages: readonly string[] }>;
-type CardRequestSource = QuestionSource & Readonly<{ requestId: string }>;
+type CardRequestSource = QuestionSource & Readonly<{ requestId: string; course: CourseReference }>;
 export type CardRewriteSource = CardRequestSource & Readonly<{ mode: 'rewrite'; referenceIds: readonly string[] }>;
 export type CardSource = (CardRequestSource & Readonly<{ mode: 'generation' }>) | CardRewriteSource;
 
 export class StaleCardSourceError extends Error {}
 export class InvalidCardReplyError extends Error {}
 
-async function readSourceSnapshot(notes: NoteRepository, noteId: string) {
+async function readSourceSnapshot(notes: NoteRepository, noteId: string, course: CourseReference) {
   // The card's encrypted source identity never determines the network request.
   const snapshot = await notes.snapshot();
   const saved = await snapshot.load(noteId);
   if (!saved) throw new StaleCardSourceError();
+  if (saved.courseStatus !== 'active' || saved.courseId !== course.courseId || saved.courseVersion !== course.courseVersion) {
+    throw new CourseChangedError();
+  }
   const source = await getQuestionSource(saved);
   if (!source) throw new StaleCardSourceError();
-  return { source, courseId: saved.courseId, notebookGeneration: snapshot.notebookGeneration };
+  return { source, notebookGeneration: snapshot.notebookGeneration };
 }
 
-export async function loadCardSource(notes: NoteRepository, noteId: string): Promise<CardSource> {
-  const { source } = await readSourceSnapshot(notes, noteId);
-  return { ...source, mode: 'generation', requestId: crypto.randomUUID() };
+export async function loadCardSource(notes: NoteRepository, noteId: string, course: CourseReference): Promise<CardSource> {
+  const { source } = await readSourceSnapshot(notes, noteId, course);
+  return { ...source, course, mode: 'generation', requestId: crypto.randomUUID() };
 }
 
-export async function loadCardRewriteSource(notes: NoteRepository, { noteId, references }: CardSourceReferences): Promise<CardRewriteSource> {
-  const { source } = await readSourceSnapshot(notes, noteId);
+export async function loadCardRewriteSource(notes: NoteRepository, { noteId, references }: CardSourceReferences, course: CourseReference): Promise<CardRewriteSource> {
+  const { source } = await readSourceSnapshot(notes, noteId, course);
   const changed = await changedCardReferences(source, references);
   if (!changed) throw new StaleCardSourceError();
-  return { ...source, mode: 'rewrite', requestId: crypto.randomUUID(), referenceIds: references.map(({ id }) => id) };
+  return { ...source, course, mode: 'rewrite', requestId: crypto.randomUUID(), referenceIds: references.map(({ id }) => id) };
 }
 
 async function verifySource(notes: NoteRepository, expected: CardSource) {
-  const { source, courseId, notebookGeneration } = await readSourceSnapshot(notes, expected.noteId);
+  const { source, notebookGeneration } = await readSourceSnapshot(notes, expected.noteId, expected.course);
   if (source.completionVersion !== expected.completionVersion) {
     throw new StaleCardSourceError();
   }
-  return { courseId, notebookGeneration };
+  return notebookGeneration;
 }
 
 export function formatCardPrompt(source: CardSource): string {
@@ -173,15 +177,15 @@ export async function buildCardDocument(draft: CardDraft, source: CardSource): P
 export async function commitWithCardSource<T>(
   notes: NoteRepository,
   source: CardSource,
-  write: (notebookGeneration: number, courseId: string) => Promise<T>,
+  write: (notebookGeneration: number, course: CourseReference) => Promise<T>,
 ): Promise<T> {
   const current = await verifySource(notes, source);
   try {
-    return await write(current.notebookGeneration, current.courseId);
+    return await write(current, source.course);
   } catch (error) {
     if (!(error instanceof NotebookChangedError)) throw error;
     const latest = await verifySource(notes, source);
-    if (latest.notebookGeneration === current.notebookGeneration) throw error;
-    return write(latest.notebookGeneration, latest.courseId);
+    if (latest === current) throw error;
+    return write(latest, source.course);
   }
 }

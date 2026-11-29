@@ -20,7 +20,7 @@ export function registerCardLibrary() {
     const [firstId] = await acceptCards(page, first.requestId, [{ front: '數學卡片內容', sources: [first.rowId] }]);
     const { courseId } = await (await page.request.get(`/api/notes/${first.noteId}`, { headers })).json();
     const rated = await page.request.post(`/api/cards/${firstId}/review`, {
-      headers, data: { contentVersion: 1, scheduleVersion: 0, rating: 'good' },
+      headers, data: { contentVersion: 1, scheduleVersion: 0, courseVersion: 1, rating: 'good' },
     });
     expect(rated.status()).toBe(200);
     const schedule = await rated.json();
@@ -158,7 +158,7 @@ export function registerCardLibrary() {
     const [id] = await acceptCards(page, requestId, [{ front, sources: [rowId] }]);
     const path = `/api/cards/${id}`;
     const headers = ownerAt(now);
-    const rated = await page.request.post(`${path}/review`, { headers, data: { contentVersion: 1, scheduleVersion: 0, rating: 'good' } });
+    const rated = await page.request.post(`${path}/review`, { headers, data: { contentVersion: 1, scheduleVersion: 0, courseVersion: 1, rating: 'good' } });
     expect(rated.ok()).toBe(true);
     const schedule = await rated.json();
     const before = await page.request.get('/api/cards', { headers });
@@ -194,7 +194,7 @@ export function registerCardLibrary() {
     await expect(card).toContainText(front);
 
     const body = response.request().postDataJSON();
-    expect(body).toEqual({ baseVersion: 1, envelope: {
+    expect(body).toEqual({ baseVersion: 1, courseVersion: 1, envelope: {
       format: 1, nonce: expect.any(String), ciphertext: expect.any(String),
     } });
     const checked = await decryptFixtureCard(page, id, body.envelope);
@@ -234,7 +234,7 @@ export function registerCardLibrary() {
     const creation = await accepted;
     expect(creation.status()).toBe(201);
     const { id } = await creation.json();
-    const { courseId, ...acceptance } = creation.request().postDataJSON();
+    const { courseId, courseVersion, ...acceptance } = creation.request().postDataJSON();
     const creationBytes = Buffer.byteLength(JSON.stringify(acceptance));
     expect(creationBytes).toBeGreaterThan(262_130);
     expect(creationBytes).toBeLessThanOrEqual(262_144);
@@ -242,7 +242,7 @@ export function registerCardLibrary() {
     const original = await decryptFixtureCard(page, id, originalEnvelope);
     await expect(page.getByRole('article', { name: '候選卡片 1' })).toHaveCount(0);
     const rated = await page.request.post(`/api/cards/${id}/review`, {
-      headers: ownerAt(now), data: { contentVersion: 1, scheduleVersion: 0, rating: 'good' },
+      headers: ownerAt(now), data: { contentVersion: 1, scheduleVersion: 0, courseVersion, rating: 'good' },
     });
     expect(rated.ok()).toBe(true);
     const schedule = await rated.json();
@@ -261,7 +261,7 @@ export function registerCardLibrary() {
       const response = await kept;
       const editBytes = Buffer.byteLength(response.request().postData()!);
       expect(response.status(), `認收 ${creationBytes} 位元組，保留 ${editBytes} 位元組`).toBe(200);
-      expect(await response.json()).toEqual({ ...schedule, courseId, contentVersion: index + 2 });
+      expect(await response.json()).toEqual({ ...schedule, courseId, courseVersion, courseStatus: 'active', contentVersion: index + 2 });
       const { envelope } = response.request().postDataJSON();
       expect(envelope.ciphertext.length).toBeLessThanOrEqual(originalEnvelope.ciphertext.length);
       const updated = await decryptFixtureCard(page, id, envelope);
@@ -291,7 +291,7 @@ export function registerCardLibrary() {
     const ciphertext = Buffer.concat([cipher.update(JSON.stringify(legacy), 'utf8'), cipher.final(), cipher.getAuthTag()]);
     const seeded = await page.request.patch(`/api/cards/${id}`, {
       headers: ownerAt(Date.UTC(2000, 0, 2, 12)),
-      data: { baseVersion: 1, envelope: { format: 1, nonce: nonce.toString('base64url'), ciphertext: ciphertext.toString('base64url') } },
+      data: { baseVersion: 1, courseVersion: 1, envelope: { format: 1, nonce: nonce.toString('base64url'), ciphertext: ciphertext.toString('base64url') } },
     });
     expect(seeded.status()).toBe(200);
 
@@ -325,24 +325,24 @@ export function registerCardLibrary() {
     const envelope = { format: 1, nonce: 'A'.repeat(16), ciphertext: 'A'.repeat(262_060) };
     expect(Buffer.byteLength(JSON.stringify({ baseVersion: 1, envelope }))).toBe(262_144);
     for (let baseVersion = 1; baseVersion <= 10; baseVersion += 1) {
-      const response = await page.request.patch(path, { headers, data: { baseVersion, envelope } });
+      const response = await page.request.patch(path, { headers, data: { baseVersion, courseVersion: 1, envelope } });
       expect(response.status(), `內容底稿版本 ${baseVersion}`).toBe(200);
     }
 
-    const reset = await page.request.patch(path, { headers, data: { baseVersion: 11, envelope, resetScheduleVersion: 0 } });
+    const reset = await page.request.patch(path, { headers, data: { baseVersion: 11, courseVersion: 1, envelope, resetScheduleVersion: 0 } });
     expect(reset.status()).toBe(200);
     expect(await reset.json()).toMatchObject({ id, contentVersion: 12, scheduleVersion: 1, lastReviewedAt: null, dueAt: now });
 
-    // All three version fields can use their maximum width without rejecting the legacy ciphertext as too large.
+    // All version fields can use their maximum width without rejecting the legacy ciphertext as too large.
     const maxVersions = await page.request.patch(path, { headers, data: {
-      baseVersion: Number.MAX_SAFE_INTEGER - 1, envelope,
+      baseVersion: Number.MAX_SAFE_INTEGER - 1, courseVersion: Number.MAX_SAFE_INTEGER, envelope,
       notebookGeneration: Number.MAX_SAFE_INTEGER, resetScheduleVersion: Number.MAX_SAFE_INTEGER - 1,
     } });
     expect(maxVersions.status()).toBe(409);
     expect(await maxVersions.json()).toEqual({ error: 'notebook_changed' });
 
     const tooLarge = { ...envelope, ciphertext: `${envelope.ciphertext}AA` };
-    const rejected = await page.request.patch(path, { headers, data: { baseVersion: 12, envelope: tooLarge } });
+    const rejected = await page.request.patch(path, { headers, data: { baseVersion: 12, courseVersion: 1, envelope: tooLarge } });
     expect(rejected.status()).toBe(413);
   });
 
@@ -353,7 +353,7 @@ export function registerCardLibrary() {
     const [id] = await acceptCards(page, requestId, [{ front: '請手動改寫這張卡片', sources: ['summary'] }]);
     const path = `/api/cards/${id}`;
     const rate = (reviewedAt: number, versions: { contentVersion: number; scheduleVersion: number }) => page.request.post(`${path}/review`, {
-      headers: ownerAt(reviewedAt), data: { ...versions, rating: 'again' },
+      headers: ownerAt(reviewedAt), data: { ...versions, courseVersion: 1, rating: 'again' },
     });
     await page.getByRole('textbox', { name: '全篇小結' }).fill('變更後仍未確認完成的小結');
     await expect(page.getByText('未完成', { exact: true })).toBeVisible();
@@ -426,7 +426,7 @@ export function registerCardLibrary() {
     await page.context().setExtraHTTPHeaders(fixtureTime(now));
     const headers = ownerAt(now);
     const [id] = await acceptCards(page, requestId, [{ front: '來源刪除後仍可複習', sources: [rowId] }]);
-    const rated = await page.request.post(`/api/cards/${id}/review`, { headers, data: { contentVersion: 1, scheduleVersion: 0, rating: 'good' } });
+    const rated = await page.request.post(`/api/cards/${id}/review`, { headers, data: { contentVersion: 1, scheduleVersion: 0, courseVersion: 1, rating: 'good' } });
     expect(rated.ok()).toBe(true);
     const schedule = await rated.json();
 

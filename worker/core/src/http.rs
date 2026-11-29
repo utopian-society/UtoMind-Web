@@ -4,6 +4,7 @@ use serde_json::json;
 use worker::{Request, Response, Result};
 
 pub(crate) const MAX_SAFE_JS_INTEGER: u64 = 9_007_199_254_740_991;
+pub(crate) const MAX_VERSION_DIGITS: usize = MAX_SAFE_JS_INTEGER.ilog10() as usize + 1;
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]

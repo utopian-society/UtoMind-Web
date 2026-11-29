@@ -5,6 +5,7 @@ import { configureAi, mockKey, mockModel, startAiService } from './cards/ai-serv
 import { registerAiSettings } from './cards/ai-settings';
 import { registerCardLibrary } from './cards/card-library';
 import { registerApiCardRewrites, registerCardRewrites } from './cards/card-rewrite';
+import { registerCourseGraduation } from './cards/course-graduation';
 import {
   acceptCards, cardReply, completeNewVersion, decryptFixtureCard, deleteOpenNote, evaluateReply,
   holdNextCardWrite, openSavedNote, promptRequestId, requestIdFromPrompt, secondDevice,
@@ -34,6 +35,7 @@ test.afterEach(({ page }) => {
 registerCardLibrary();
 registerCardRewrites();
 registerTodayReview();
+registerCourseGraduation();
 
 test('只從已儲存的完成版本複製更正後的出題依據', async ({ page, context }) => {
   await context.grantPermissions(['clipboard-read', 'clipboard-write']);

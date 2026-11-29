@@ -101,8 +101,9 @@ test('公式、清單與表格可加密儲存、重開並再編輯，明文留�
   const { id, version, courseId } = await write.json();
   expect(id).toBe(first.id);
   expect(version).toBeGreaterThan(first.version);
-  const { searchIndex, courseId: writtenCourseId, ...envelope } = write.request().postDataJSON();
+  const { searchIndex, courseId: writtenCourseId, courseVersion, ...envelope } = write.request().postDataJSON();
   expect(writtenCourseId).toBe(courseId);
+  expect(courseVersion).toBe(1);
   expect(searchIndex).toMatch(/^[0-9a-f]{4096}$/);
   expect(Object.keys(envelope).sort()).toEqual(['ciphertext', 'format', 'nonce']);
   expect(envelope.format).toBe(1);
@@ -158,7 +159,7 @@ test('公式、清單與表格可加密儲存、重開並再編輯，明文留�
   expect(searchData).toEqual({ courseId, positions: expect.any(Array) });
   expect(searchData.positions.length).toBeGreaterThan(0);
   expect(searchData.positions.every(Number.isInteger)).toBe(true);
-  expect((await searchResponse.json()).notes).toContainEqual({ id, version, courseId, envelope });
+  expect((await searchResponse.json()).notes).toContainEqual({ id, version, courseId, courseVersion, courseStatus: 'active', envelope });
   await expect(open).toBeVisible();
 
   // D1 and log inspection verify a required privacy property of the live local Worker.

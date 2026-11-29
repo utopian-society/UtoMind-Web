@@ -18,6 +18,7 @@ export function createNoteAutosave(
   let readyAt = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let inFlight: Promise<boolean> | undefined;
+  let paused = false;
   let disposed = false;
 
   function publish(phase: SaveStatus['phase']) {
@@ -26,7 +27,7 @@ export function createNoteAutosave(
 
   function schedule() {
     clearTimeout(timer);
-    if (queued && !inFlight && !disposed) {
+    if (queued && !inFlight && !paused && !disposed) {
       timer = setTimeout(() => { void commit(); }, Math.max(0, readyAt - Date.now()));
     }
   }
@@ -34,7 +35,7 @@ export function createNoteAutosave(
   function commit(): Promise<boolean> {
     clearTimeout(timer);
     if (inFlight) return inFlight;
-    if (!queued) return Promise.resolve(true);
+    if (disposed || !queued) return Promise.resolve(true);
 
     const snapshot = queued;
     queued = undefined;
@@ -68,10 +69,20 @@ export function createNoteAutosave(
     },
 
     async flush() {
-      while (inFlight || queued) {
+      while (!disposed && (inFlight || queued)) {
         if (!await commit()) return false;
       }
-      return true;
+      return !disposed;
+    },
+
+    pause() {
+      paused = true;
+      clearTimeout(timer);
+    },
+
+    resume() {
+      paused = false;
+      schedule();
     },
 
     dispose() {

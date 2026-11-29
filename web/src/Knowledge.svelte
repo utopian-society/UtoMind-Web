@@ -66,6 +66,37 @@
     editName(null);
   }
 
+  async function openCourse(id: string) {
+    await refreshCourses();
+    if (!loadFailed && courseById.has(id)) {
+      selectedId = id;
+      editName(null);
+    }
+  }
+
+  async function changeCourseStatus(base: Pick<Course, 'id' | 'version'>, status: CourseStatus) {
+    saving = true;
+    try {
+      const saved = await courses.changeStatus(base, status);
+      ++courseListRequest;
+      savedCourses = savedCourses.map((course) => course.id === saved.id ? saved : course);
+    } finally {
+      saving = false;
+    }
+  }
+
+  async function changeSelectedStatus(course: Course) {
+    const status = course.status === 'active' ? 'graduated' : 'active';
+    saveError = '';
+    try {
+      await changeCourseStatus(course, status);
+    } catch (error) {
+      saveError = error instanceof CourseChangedError
+        ? '課程已變更，請重新整理課程後再試。'
+        : '無法變更課程狀態，請重試。';
+    }
+  }
+
   async function saveName(event: SubmitEvent) {
     event.preventDefault();
     const name = nameDraft.trim();
@@ -132,7 +163,7 @@
               <span>{courseName(course.id)}</span>
             {:else}
               <button type="button" class="course-link" aria-label={`開啟課程 ${course.name}`} disabled={saving || loading}
-                onclick={() => { selectedId = course.id; editName(null); }}>{course.name} <span aria-hidden="true">→</span></button>
+                onclick={() => openCourse(course.id)}>{course.name} <span aria-hidden="true">→</span></button>
             {/if}
           </li>
         {/each}
@@ -144,18 +175,29 @@
 {#if selected}
   {#key selected.id}
     <CourseNotes course={selected} {notes} {cards} {aiSettings} {courseName} refreshCourseNames={readCourses}
-      visible={cardView === null} onoverview={showOverview} busy={saving}>
+      visible={cardView === null} onoverview={showOverview} ongraduate={(base) => changeCourseStatus(base, 'graduated')}
+      busy={saving || loading || renaming}>
       {#snippet actions(opening: boolean)}
-        {@render globalActions(opening || saving)}
+        {@render globalActions(opening || saving || loading || renaming)}
         {#if cards}
-          <button type="button" class="secondary-button" onclick={() => cardView = 'course'} disabled={opening || saving}>課程卡片</button>
+          <button type="button" class="secondary-button" onclick={() => cardView = 'course'} disabled={opening || saving || loading || renaming}>課程卡片</button>
         {/if}
-        {#if selected?.status === 'active' && !renaming}
-          <button type="button" class="secondary-button" onclick={() => editName(selected)} disabled={opening}>更改課名</button>
+        {#if selected && !renaming}
+          {@const course = selected}
+          {#if course.status === 'active'}
+            <button type="button" class="secondary-button" onclick={() => editName(course)} disabled={opening || saving || loading}>更改課名</button>
+          {/if}
+          <button type="button" class="secondary-button" onclick={() => changeSelectedStatus(course)} disabled={opening || saving || loading}>
+            {course.status === 'active' ? '標為已畢業' : '恢復學習'}
+          </button>
         {/if}
       {/snippet}
       {#snippet management()}
         {#if renaming}{@render nameForm()}{/if}
+        {#if !renaming && saveError}
+          <p role="alert">{saveError}</p>
+          <button type="button" class="secondary-button" onclick={refreshCourses} disabled={saving || loading}>重新整理課程</button>
+        {/if}
         {#if loadFailed}<p role="alert">無法重新讀取課程。</p>{/if}
       {/snippet}
     </CourseNotes>

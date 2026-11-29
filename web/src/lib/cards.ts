@@ -1,6 +1,7 @@
 import { readCardDocument, type CardDocument } from './card-content';
 import { decryptJson, encryptJson } from './content-crypto';
 import { isUuidV4 } from './cornell';
+import { CourseChangedError, readCourseMembership, type CourseMembership, type CourseReference } from './courses';
 import { requestWorkspace, type WorkspaceRequest } from './workspace-request';
 
 /** Timestamps are Unix milliseconds; a null lastReviewedAt denotes a new card. */
@@ -10,7 +11,7 @@ export type CardSchedule = Readonly<{
   lastReviewedAt: number | null;
   scheduleVersion: number;
 }>;
-type CardMetadata = CardSchedule & Readonly<{ contentVersion: number; courseId: string }>;
+type CardMetadata = CardSchedule & CourseMembership & Readonly<{ contentVersion: number }>;
 export type SavedCard = CardMetadata & Readonly<{ document: CardDocument }>;
 export type ReviewRating = 'again' | 'hard' | 'good' | 'easy';
 type DueCards = Readonly<{ cards: SavedCard[]; serverNow: number; nextDueAt: number | null }>;
@@ -18,13 +19,13 @@ type DueCards = Readonly<{ cards: SavedCard[]; serverNow: number; nextDueAt: num
 export interface CardRepository {
   list(courseId?: string): Promise<SavedCard[]>;
   listDue(): Promise<DueCards>;
-  create(id: string, document: CardDocument, notebookGeneration: number, courseId: string): Promise<CardSchedule>;
+  create(id: string, document: CardDocument, notebookGeneration: number, course: CourseReference): Promise<CardSchedule>;
   update(
-    base: Pick<SavedCard, 'id' | 'contentVersion' | 'courseId'>,
+    base: Pick<SavedCard, 'id' | 'contentVersion'> & CourseReference,
     document: CardDocument,
     options?: Readonly<{ resetScheduleVersion?: number; notebookGeneration?: number }>,
   ): Promise<CardMetadata>;
-  review(base: Pick<SavedCard, 'id' | 'contentVersion' | 'scheduleVersion'>, rating: ReviewRating): Promise<CardSchedule>;
+  review(base: Pick<SavedCard, 'id' | 'contentVersion' | 'scheduleVersion' | 'courseVersion'>, rating: ReviewRating): Promise<CardSchedule>;
 }
 
 export class NotebookChangedError extends Error {}
@@ -49,11 +50,10 @@ function readSchedule(value: unknown): CardSchedule {
 
 function readCardMetadata(value: unknown): CardMetadata {
   if (typeof value !== 'object' || value === null || !('contentVersion' in value)
-    || !('courseId' in value) || !isUuidV4(value.courseId)
     || !isNonNegativeInteger(value.contentVersion) || value.contentVersion < 1) {
     throw new Error('Invalid card content version');
   }
-  return { ...readSchedule(value), contentVersion: value.contentVersion, courseId: value.courseId };
+  return { ...readSchedule(value), ...readCourseMembership(value), contentVersion: value.contentVersion };
 }
 
 export function createCardRepository(
@@ -97,18 +97,19 @@ export function createCardRepository(
       return { cards: await readCards(result), serverNow: result.serverNow, nextDueAt: result.nextDueAt };
     },
 
-    async create(id, document, notebookGeneration, courseId) {
+    async create(id, document, notebookGeneration, { courseId, courseVersion }) {
       if (!isUuidV4(id)) throw new Error('Invalid card ID');
       const envelope = await encryptJson(dataKey, `card:${id}`, readCardDocument(document));
       const response = await requestWorkspace(request, `/api/cards/${id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ envelope, notebookGeneration, courseId }),
+        body: JSON.stringify({ envelope, notebookGeneration, courseId, courseVersion }),
       });
       if (response.status === 409) {
         const { error } = await response.json();
         if (error === 'notebook_changed') throw new NotebookChangedError();
         if (error === 'card_already_exists') throw new CardAlreadyExistsError();
+        if (error === 'course_changed') throw new CourseChangedError();
       }
       if (!response.ok) throw new Error('Could not save card');
       const schedule = readSchedule(await response.json());
@@ -116,22 +117,24 @@ export function createCardRepository(
       return schedule;
     },
 
-    async update({ id, contentVersion, courseId }, document, { resetScheduleVersion, notebookGeneration } = {}) {
+    async update({ id, contentVersion, courseId, courseVersion }, document, { resetScheduleVersion, notebookGeneration } = {}) {
       if (!isUuidV4(id)) throw new Error('Invalid card ID');
       const envelope = await encryptJson(dataKey, `card:${id}`, readCardDocument(document));
       const response = await requestWorkspace(request, `/api/cards/${id}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ baseVersion: contentVersion, envelope, resetScheduleVersion, notebookGeneration }),
+        body: JSON.stringify({ baseVersion: contentVersion, courseVersion, envelope, resetScheduleVersion, notebookGeneration }),
       });
       if (response.status === 409) {
         const { error } = await response.json();
         if (error === 'notebook_changed') throw new NotebookChangedError();
+        if (error === 'course_changed') throw new CourseChangedError();
         throw new CardChangedError();
       }
       if (!response.ok) throw new Error('Could not update card');
       const metadata = readCardMetadata(await response.json());
-      if (metadata.id !== id || metadata.courseId !== courseId || metadata.contentVersion !== contentVersion + 1) {
+      if (metadata.id !== id || metadata.courseId !== courseId || metadata.courseStatus !== 'active'
+        || metadata.courseVersion !== courseVersion || metadata.contentVersion !== contentVersion + 1) {
         throw new Error('Card response does not match');
       }
       if (resetScheduleVersion !== undefined
@@ -141,12 +144,12 @@ export function createCardRepository(
       return metadata;
     },
 
-    async review({ id, contentVersion, scheduleVersion }, rating) {
+    async review({ id, contentVersion, scheduleVersion, courseVersion }, rating) {
       if (!isUuidV4(id)) throw new Error('Invalid card ID');
       const response = await requestWorkspace(request, `/api/cards/${id}/review`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ contentVersion, scheduleVersion, rating }),
+        body: JSON.stringify({ contentVersion, scheduleVersion, courseVersion, rating }),
       });
       if (response.status === 409) throw new ReviewUnavailableError();
       if (!response.ok) throw new Error('Could not save review rating');

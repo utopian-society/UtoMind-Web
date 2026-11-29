@@ -7,24 +7,32 @@
   import { insertContentBlock, type ContentInsertion } from './lib/content-editor';
   import { cornellSteps, newCornellRow, type CornellNote, type CornellRow, type CornellStep } from './lib/cornell';
   import { confirmCornellNote, reviewCornellNote, reviseCornellNote } from './lib/cornell-review';
-  import { NotesRequestError, type NoteRepository } from './lib/notes';
+  import { CourseChangedError } from './lib/courses';
+  import { NotesRequestError, type NoteRepository, type SavedNote } from './lib/notes';
   import type { StructuredContent } from './lib/structured-content';
 
-  let { initial, save, remove, onclose, cardGeneration }: {
-    initial: { id: string; courseId: string; version: number | null; document: CornellNote };
+  let { initial, courseLabel, save, remove, onclose, ongraduate, cardGeneration }: {
+    initial: Omit<SavedNote, 'version'> & { version: number | null };
+    courseLabel: string;
     save: NoteRepository['save'];
     remove: NoteRepository['remove'];
     onclose: () => void;
+    ongraduate: () => Promise<void>;
     cardGeneration?: Snippet<[string]>;
   } = $props();
 
   const startingPoint = untrack(() => initial);
+  const readOnly = startingPoint.courseStatus === 'graduated';
   let document = $state.raw(startingPoint.document);
   let status = $state<SaveStatus>({ phase: 'idle', version: startingPoint.version });
   let leaving = $state(false);
   let confirming = $state(false);
   let deleting = $state(false);
   let deletionError = $state('');
+  let graduation = $state<'idle' | 'choose' | 'submitting'>('idle');
+  let graduationError = $state('');
+  let draftNotice = $state('');
+  let saveConflict = $state(false);
   let wasCompleted = $state(startingPoint.document.confirmation !== null);
   const review = $derived(reviewCornellNote(document));
   const guidance: Record<CornellStep, { label: string; hint: string }> = {
@@ -34,7 +42,7 @@
     summary: { label: '寫小結', hint: '整理這篇筆記的重點。' },
   };
   const stepIndex = $derived(cornellSteps.indexOf(document.step));
-  let stepHeading: HTMLHeadingElement;
+  let stepHeading = $state<HTMLHeadingElement>();
 
   type ContentFieldAddress = { rowId: string; field: 'cue' | 'recall' } | { field: 'summary' };
   type ContentTarget = ContentFieldAddress & { blockId?: string };
@@ -60,7 +68,14 @@
   });
   let editor: HTMLDivElement;
 
-  const autosave = createNoteAutosave(startingPoint.version, (snapshot) => save(startingPoint.id, snapshot, startingPoint.courseId), (next) => {
+  const autosave = createNoteAutosave(startingPoint.version, async (snapshot) => {
+    try {
+      return await save(startingPoint.id, snapshot, startingPoint);
+    } catch (error) {
+      saveConflict = error instanceof NotesRequestError && error.status === 409;
+      throw error;
+    }
+  }, (next) => {
     status = next;
   });
   onDestroy(autosave.dispose);
@@ -76,6 +91,7 @@
   });
 
   function edit(next: CornellNote) {
+    if (readOnly || graduation !== 'idle') return;
     document = reviseCornellNote(document, next);
     autosave.edit(document);
   }
@@ -84,7 +100,7 @@
     focusedField = undefined;
     edit({ ...document, step });
     await tick();
-    stepHeading.focus();
+    stepHeading?.focus();
   }
 
   async function confirm() {
@@ -122,7 +138,7 @@
     const hasQuestion = review.rows.some((entry) => entry.id !== id && entry.hasCue);
     edit({ ...document, rows: rows.length > 0 ? rows : [newCornellRow()], step: hasQuestion ? document.step : 'questions' });
     await tick();
-    stepHeading.focus();
+    stepHeading?.focus();
   }
 
   function insertBlock(insertion: ContentInsertion) {
@@ -146,6 +162,56 @@
     if (saved) onclose();
   }
 
+  function startGraduation() {
+    if (status.phase === 'saving' || graduation !== 'idle') return;
+    graduationError = '';
+    if (status.phase === 'idle') {
+      if (window.confirm(`確定將「${courseLabel}」標為已畢業？尚未認收的候選卡片會放棄。`)) void graduate(false);
+      return;
+    }
+    autosave.pause();
+    graduation = 'choose';
+  }
+
+  function cancelGraduation() {
+    graduation = 'idle';
+    graduationError = '';
+    autosave.resume();
+  }
+
+  async function graduate(saveDraft: boolean) {
+    const choosing = graduation === 'choose';
+    graduation = 'submitting';
+    graduationError = '';
+    try {
+      if (saveDraft && !await autosave.flush()) {
+        graduationError = '草稿尚未儲存，課程尚未畢業。';
+        return;
+      }
+      await ongraduate();
+      onclose();
+    } catch (error) {
+      graduationError = error instanceof CourseChangedError
+        ? '課程已變更。請返回列表重新開啟筆記以確認最新狀態。'
+        : '無法將課程標為已畢業，請重試。';
+    } finally {
+      graduation = choosing ? 'choose' : 'idle';
+    }
+  }
+
+  async function copyDraft() {
+    try {
+      await navigator.clipboard.writeText(JSON.stringify(document, null, 2));
+      draftNotice = '已複製未儲存草稿。';
+    } catch {
+      draftNotice = '無法存取剪貼簿。草稿仍可在此頁選取並複製。';
+    }
+  }
+
+  function discardDraft() {
+    if (window.confirm('確定放棄這份未儲存草稿？')) onclose();
+  }
+
   async function deleteNote() {
     const { phase, version } = status;
     if (phase !== 'idle' || version === null || leaving || confirming || deleting) return;
@@ -153,11 +219,11 @@
     deleting = true;
     deletionError = '';
     try {
-      await remove({ id: startingPoint.id, version });
+      await remove({ id: startingPoint.id, version, courseVersion: startingPoint.courseVersion });
       onclose();
     } catch (error) {
       deletionError = error instanceof NotesRequestError && error.status === 409
-        ? '筆記已變更或刪除。請返回列表重新確認。'
+        ? '筆記已變更或刪除，或課程已有新版本。請返回列表重新確認。'
         : '無法刪除筆記，請重試。';
     } finally {
       deleting = false;
@@ -165,35 +231,59 @@
   }
 </script>
 
-<button type="button" class="back-link" onclick={close} disabled={leaving || confirming || deleting}>← 返回筆記列表</button>
+<button type="button" class="back-link" onclick={close} disabled={leaving || confirming || deleting || graduation !== 'idle'}>← 返回筆記列表</button>
 <header class="section-header">
   <div>
-    <p class="eyebrow">知識學習 · Cornell 筆記</p>
+    <p class="eyebrow">知識學習 · Cornell 筆記 · {courseLabel}</p>
     <h1>{document.title.trim() || 'Cornell 筆記'}</h1>
     <code>{startingPoint.id.slice(0, 8)}</code>
   </div>
   <div class="save-feedback">
     <span class:error={status.phase === 'error'} role="status">
-      {#if status.phase === 'error'}無法儲存，未儲存草稿仍在這裡。
+      {#if readOnly}已畢業 · 唯讀
+      {:else if status.phase === 'error'}無法儲存，未儲存草稿仍在這裡。
       {:else if status.phase === 'saving'}儲存中…
       {:else if status.phase === 'pending'}等待自動儲存
       {:else if status.version !== null}已儲存 · 版本 {status.version}
       {:else}尚未儲存{/if}
     </span>
-    {#if status.phase === 'error'}
-      <button type="button" class="secondary-button" onclick={() => autosave.flush()}>重試儲存</button>
+    {#if !readOnly && status.phase === 'error' && !saveConflict}
+      <button type="button" class="secondary-button" onclick={() => autosave.flush()} disabled={graduation !== 'idle'}>重試儲存</button>
     {/if}
-    {#if status.version !== null}
+    {#if !readOnly && status.version !== null}
       <button
         type="button"
         class="secondary-button delete-note"
         onclick={deleteNote}
-        disabled={status.phase !== 'idle' || leaving || confirming || deleting}
+        disabled={status.phase !== 'idle' || leaving || confirming || deleting || graduation !== 'idle'}
       >刪除筆記</button>
+    {/if}
+    {#if !readOnly}
+      <button type="button" class="secondary-button" onclick={startGraduation}
+        disabled={status.phase === 'saving' || leaving || confirming || deleting || graduation !== 'idle'}>標為已畢業</button>
     {/if}
   </div>
 </header>
 {#if deletionError}<p role="alert" class="delete-note">{deletionError}</p>{/if}
+{#if graduationError}<p role="alert">{graduationError}</p>{/if}
+{#if status.phase === 'error'}
+  <div class="save-feedback">
+    {#if saveConflict}<p>筆記或課程已變更。可先複製草稿，再重新開啟筆記。</p>{/if}
+    <button type="button" class="secondary-button" onclick={copyDraft}>複製未儲存草稿</button>
+    <button type="button" class="secondary-button" onclick={discardDraft} disabled={graduation !== 'idle'}>放棄草稿並返回</button>
+    {#if draftNotice}<p aria-live="polite">{draftNotice}</p>{/if}
+  </div>
+{/if}
+{#if graduation !== 'idle'}
+  <section role="group" aria-label="畢業前處理未儲存草稿" class="graduation">
+    <p>將「{courseLabel}」標為已畢業前，請決定如何處理這份草稿。尚未認收的候選卡片會放棄。</p>
+    <div class="save-feedback">
+      <button type="button" class="primary-button" onclick={() => graduate(true)} disabled={graduation === 'submitting' || saveConflict}>儲存並畢業</button>
+      <button type="button" class="secondary-button" onclick={() => graduate(false)} disabled={graduation === 'submitting'}>放棄草稿並畢業</button>
+      <button type="button" class="secondary-button" onclick={cancelGraduation} disabled={graduation === 'submitting'}>取消</button>
+    </div>
+  </section>
+{/if}
 
 {#snippet noteField(address: ContentFieldAddress, content: StructuredContent, editable = true)}
   <div data-note-field={address.field}>
@@ -210,37 +300,43 @@
 {#snippet rowHeading(id: string, number: number)}
   <div class="row-heading">
     <p>筆記列 {number}</p>
-    <button type="button" class="delete-row" aria-label={`刪除筆記列 ${number}`} onclick={() => deleteRow(id)}
-      disabled={leaving || confirming}>刪除筆記列</button>
+    {#if !readOnly}
+      <button type="button" class="delete-row" aria-label={`刪除筆記列 ${number}`} onclick={() => deleteRow(id)}
+        disabled={leaving || confirming}>刪除筆記列</button>
+    {/if}
   </div>
 {/snippet}
 
-<div class="editor" bind:this={editor} inert={deleting}>
-  <div class="note-identity">
-    <label>筆記標題
-      <input value={document.title} oninput={(event) => edit({ ...document, title: event.currentTarget.value })} />
-    </label>
-    <label>顯示名稱（選填）
-      <input value={document.name} oninput={(event) => edit({ ...document, name: event.currentTarget.value })}
-        placeholder="未填寫時顯示筆記標題" />
-    </label>
-  </div>
-  <ol class="learning-guide" aria-label="筆記引導">
-    {#each cornellSteps as step, index (step)}
-      <li aria-current={index === stepIndex ? 'step' : undefined}>
-        {#if index < stepIndex}
-          <button type="button" aria-label={guidance[step].label} onclick={() => moveToStep(step)}>{guidance[step].label}</button>
-        {:else}
-          <strong>{guidance[step].label}</strong>
-        {/if}
-        <span>{guidance[step].hint}</span>
-      </li>
-    {/each}
-  </ol>
-  <h2 class="step-heading" tabindex="-1" bind:this={stepHeading}>{guidance[document.step].label}</h2>
-  {#if target}<ContentToolbar target={targetLabel} oninsert={insertBlock} />{/if}
+<div class="editor" bind:this={editor} inert={deleting || graduation !== 'idle'}>
+  {#if readOnly}
+    {#if document.name.trim()}<p>顯示名稱：{document.name}</p>{/if}
+  {:else}
+    <div class="note-identity">
+      <label>筆記標題
+        <input value={document.title} oninput={(event) => edit({ ...document, title: event.currentTarget.value })} />
+      </label>
+      <label>顯示名稱（選填）
+        <input value={document.name} oninput={(event) => edit({ ...document, name: event.currentTarget.value })}
+          placeholder="未填寫時顯示筆記標題" />
+      </label>
+    </div>
+    <ol class="learning-guide" aria-label="筆記引導">
+      {#each cornellSteps as step, index (step)}
+        <li aria-current={index === stepIndex ? 'step' : undefined}>
+          {#if index < stepIndex}
+            <button type="button" aria-label={guidance[step].label} onclick={() => moveToStep(step)}>{guidance[step].label}</button>
+          {:else}
+            <strong>{guidance[step].label}</strong>
+          {/if}
+          <span>{guidance[step].hint}</span>
+        </li>
+      {/each}
+    </ol>
+    <h2 class="step-heading" tabindex="-1" bind:this={stepHeading}>{guidance[document.step].label}</h2>
+    {#if target}<ContentToolbar target={targetLabel} oninsert={insertBlock} />{/if}
+  {/if}
 
-  {#if document.step === 'questions'}
+  {#if !readOnly && document.step === 'questions'}
     <section class="question-list" aria-label="提示題編輯">
       {#each document.rows as row, index (row.id)}
         <div class="question-row" role="group" aria-label={`筆記列 ${index + 1}`} data-note-row-id={row.id}>
@@ -267,11 +363,11 @@
               {@render noteField({ rowId: row.id, field: 'cue' }, row.cue, false)}
             </div>
             <div class="answer-column">
-              {#if document.step === 'recall'}
+              {#if !readOnly && document.step === 'recall'}
                 {@render noteField({ rowId: row.id, field: 'recall' }, row.recall)}
               {:else}
                 <div data-note-field="recall">
-                  <RecallReview {row} unresolved={review.rows[index].unresolved} onedit={document.step === 'review' ? editRow : undefined} />
+                  <RecallReview {row} unresolved={review.rows[index].unresolved} onedit={!readOnly && document.step === 'review' ? editRow : undefined} />
                 </div>
               {/if}
             </div>
@@ -281,7 +377,7 @@
     </section>
   {/if}
 
-  {#if document.step === 'recall'}
+  {#if !readOnly && document.step === 'recall'}
     {#each review.rows as row, index (row.id)}
       {#if !row.blank && !row.hasRecall}<p class="step-hint">筆記列 {index + 1} 缺少回想作答。</p>{/if}
     {/each}
@@ -289,15 +385,15 @@
       <button type="button" class="primary-button" onclick={() => moveToStep('review')} disabled={!review.canConfirmRecall}
       >確認作答</button>
     </div>
-  {:else if document.step === 'review'}
+  {:else if !readOnly && document.step === 'review'}
     <p class="step-hint">若無錯漏，可直接確認核對。</p>
     <div class="step-actions">
       <button type="button" class="primary-button" onclick={() => moveToStep('summary')} disabled={!review.canConfirmReview}
       >確認核對</button>
     </div>
-  {:else if document.step === 'summary'}
+  {:else if readOnly || document.step === 'summary'}
     <section class="completion" aria-label="完成筆記">
-      {@render noteField({ field: 'summary' }, document.summary)}
+      {@render noteField({ field: 'summary' }, document.summary, !readOnly)}
       <div class="completion-actions">
         <p class="completion-state" aria-live="polite">
           {#if document.confirmation === null}未完成
@@ -305,19 +401,21 @@
           {:else if status.phase === 'error'}完成確認尚未儲存
           {:else}已確認，等待儲存…{/if}
         </p>
-        {#if document.confirmation === null}
+        {#if !readOnly && document.confirmation === null}
           <button type="button" class="primary-button" onclick={confirm} disabled={!review.ready || confirming || leaving}>確認完成</button>
         {/if}
       </div>
-      {#if wasCompleted && document.confirmation === null}<p>出題內容已變更，請重新核對並確認完成。</p>{/if}
-      {#if !review.hasSummary}<p>請寫下全篇小結。</p>{/if}
-      {#if !review.canConfirmReview}<p>請回到前面的步驟補齊提示題及作答，或處理勘誤。</p>{/if}
+      {#if !readOnly}
+        {#if wasCompleted && document.confirmation === null}<p>出題內容已變更，請重新核對並確認完成。</p>{/if}
+        {#if !review.hasSummary}<p>請寫下全篇小結。</p>{/if}
+        {#if !review.canConfirmReview}<p>請回到前面的步驟補齊提示題及作答，或處理勘誤。</p>{/if}
+      {/if}
     </section>
   {/if}
 </div>
 
-{#if status.version !== null && document.confirmation !== null}
-  <div hidden={status.phase !== 'idle' || document.step !== 'summary'} inert={deleting}>
+{#if !readOnly && status.version !== null && document.confirmation !== null}
+  <div hidden={status.phase !== 'idle' || document.step !== 'summary'} inert={deleting || graduation !== 'idle'}>
     {@render cardGeneration?.(startingPoint.id)}
   </div>
 {/if}
@@ -332,7 +430,10 @@
     width: 100%; padding: 0.6rem 0.75rem; border: 1px solid var(--edge); border-radius: 0.5rem;
     background: var(--paper); color: var(--ink); font: inherit;
   }
-  .save-feedback { display: flex; align-items: center; gap: 0.75rem; }
+  .save-feedback { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; }
+
+  .graduation { padding: 1rem; border: 1px solid var(--edge); border-radius: 0.85rem; background: var(--paper); }
+  .graduation p { margin: 0 0 0.75rem; }
 
   .save-feedback span { font-size: 0.9rem; color: var(--green-ink); }
   .save-feedback span.error { color: var(--coral-ink); }

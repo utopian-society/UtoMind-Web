@@ -22,7 +22,7 @@ export function registerCardRewrites() {
     const { courseId, envelope: originalEnvelope } = (await accepted).request().postDataJSON();
     const path = `/api/cards/${id}`;
     const headers = ownerAt(now);
-    const rated = await page.request.post(`${path}/review`, { headers, data: { contentVersion: 1, scheduleVersion: 0, rating: 'good' } });
+    const rated = await page.request.post(`${path}/review`, { headers, data: { contentVersion: 1, scheduleVersion: 0, courseVersion: 1, rating: 'good' } });
     expect(rated.ok()).toBe(true);
     const schedule = await rated.json();
 
@@ -82,7 +82,8 @@ export function registerCardRewrites() {
     await expect(suggestion).toHaveCount(0);
     expect(cardWrites).toEqual([]);
     const stored = await page.request.get('/api/cards', { headers });
-    expect((await stored.json()).cards).toContainEqual({ ...schedule, courseId, contentVersion: 1, envelope: originalEnvelope });
+    const course = { courseId, courseVersion: 1, courseStatus: 'active' };
+    expect((await stored.json()).cards).toContainEqual({ ...schedule, ...course, contentVersion: 1, envelope: originalEnvelope });
 
     await openRewrite.click();
     const nextRequest = await promptRequestId(page);
@@ -100,11 +101,11 @@ export function registerCardRewrites() {
     const adopting = watchCardEdit(page, id);
     await suggestion.getByRole('button', { name: '採用改寫' }).click();
     const result = await adopting;
-    expect(await result.json()).toEqual({ ...schedule, courseId, contentVersion: 2 });
+    expect(await result.json()).toEqual({ ...schedule, ...course, contentVersion: 2 });
     await expect(card.getByText('十二，因為是三組四個。', { exact: true })).toBeVisible();
     await expect(reminder).toHaveCount(0);
     const body = result.request().postDataJSON();
-    expect(body).toEqual({ baseVersion: 1, notebookGeneration: expect.any(Number), envelope: {
+    expect(body).toEqual({ baseVersion: 1, courseVersion: 1, notebookGeneration: expect.any(Number), envelope: {
       format: 1, nonce: expect.any(String), ciphertext: expect.any(String),
     } });
     const clear = await decryptFixtureCard(page, id, body.envelope);
@@ -188,7 +189,8 @@ export function registerCardRewrites() {
     await page.context().setExtraHTTPHeaders(fixtureTime(now));
     const accepted = watchAcceptance(page, 201);
     const [id] = await acceptCards(page, requestId, [{ front: '需要比對版本的卡片', sources: ['summary'] }]);
-    const { notebookGeneration: previousGeneration, envelope, courseId } = (await accepted).request().postDataJSON();
+    const { notebookGeneration: previousGeneration, envelope, courseId, courseVersion } = (await accepted).request().postDataJSON();
+    const course = { courseId, courseVersion, courseStatus: 'active' };
     const path = `/api/cards/${id}`;
     const readCard = async () => {
       const response = await page.request.get('/api/cards', { headers });
@@ -199,10 +201,10 @@ export function registerCardRewrites() {
     const snapshot = await page.request.get('/api/notes/snapshot', { headers });
     const { notebookGeneration } = await snapshot.json();
     expect(notebookGeneration).toBeGreaterThan(previousGeneration);
-    const review = await page.request.post(`${path}/review`, { headers, data: { contentVersion: 1, scheduleVersion: 0, rating: 'good' } });
+    const review = await page.request.post(`${path}/review`, { headers, data: { contentVersion: 1, scheduleVersion: 0, courseVersion, rating: 'good' } });
     expect(review.ok()).toBe(true);
     const schedule = await review.json();
-    const edit = { baseVersion: 1, envelope, notebookGeneration };
+    const edit = { baseVersion: 1, courseVersion, envelope, notebookGeneration };
 
     for (const options of [{}, { resetScheduleVersion: 1 }]) {
       const staleSource = await page.request.patch(path, { headers, data: { ...edit, ...options, notebookGeneration: previousGeneration } });
@@ -212,17 +214,17 @@ export function registerCardRewrites() {
     const staleReview = await page.request.patch(path, { headers, data: { ...edit, resetScheduleVersion: 0 } });
     expect(staleReview.status()).toBe(409);
     expect(await staleReview.json()).toEqual({ error: 'card_changed' });
-    expect(await readCard()).toEqual({ ...schedule, courseId, contentVersion: 1, envelope });
+    expect(await readCard()).toEqual({ ...schedule, ...course, contentVersion: 1, envelope });
 
     const kept = await page.request.patch(path, { headers, data: edit });
     expect(kept.status()).toBe(200);
-    expect(await kept.json()).toEqual({ ...schedule, courseId, contentVersion: 2 });
+    expect(await kept.json()).toEqual({ ...schedule, ...course, contentVersion: 2 });
     const staleCard = await page.request.patch(path, { headers, data: { ...edit, resetScheduleVersion: 1 } });
     expect(staleCard.status()).toBe(409);
     expect(await staleCard.json()).toEqual({ error: 'card_changed' });
     const reset = await page.request.patch(path, { headers, data: { ...edit, baseVersion: 2, resetScheduleVersion: 1 } });
     expect(reset.status()).toBe(200);
-    expect(await readCard()).toEqual({ id, courseId, contentVersion: 3, scheduleVersion: 2, lastReviewedAt: null, dueAt: now, envelope });
+    expect(await readCard()).toEqual({ id, ...course, contentVersion: 3, scheduleVersion: 2, lastReviewedAt: null, dueAt: now, envelope });
   });
 }
 
@@ -233,7 +235,7 @@ export function registerApiCardRewrites() {
     await page.context().setExtraHTTPHeaders(fixtureTime(now));
     const [id] = await acceptCards(page, requestId, [{ front: '等候改寫的原卡', sources: ['summary'] }]);
     const path = `/api/cards/${id}`;
-    const rated = await page.request.post(`${path}/review`, { headers: ownerAt(now), data: { contentVersion: 1, scheduleVersion: 0, rating: 'good' } });
+    const rated = await page.request.post(`${path}/review`, { headers: ownerAt(now), data: { contentVersion: 1, scheduleVersion: 0, courseVersion: 1, rating: 'good' } });
     expect(rated.ok()).toBe(true);
     await page.context().setExtraHTTPHeaders({});
     const initialSummary = '本次改寫之前完成的小結。';

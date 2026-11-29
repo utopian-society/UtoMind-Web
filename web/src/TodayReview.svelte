@@ -38,7 +38,8 @@
       const queue = await cards.listDue();
       const opened = current;
       const latest = queue.cards.find((card) => card.id === opened?.id);
-      if (!opened || !latest || latest.contentVersion !== opened.contentVersion || latest.scheduleVersion !== opened.scheduleVersion) {
+      if (!opened || !latest || latest.courseVersion !== opened.courseVersion
+        || latest.contentVersion !== opened.contentVersion || latest.scheduleVersion !== opened.scheduleVersion) {
         showCard(latest ?? queue.cards[0] ?? null);
       }
       dueCount = queue.cards.length;
