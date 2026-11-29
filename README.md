@@ -27,6 +27,18 @@ npm run dev:fixture
 
 `npm run dev` 在 [127.0.0.1:8788](http://127.0.0.1:8788) 執行正式入口。正式身分驗證接上前，知識學習維持鎖定，筆記 API 回傳 `401`。兩個啟動指令都會套用本機 migrations。
 
+## Cloudflare Workers 部署
+
+正式部署使用 Workers Free 與獨立的 D1。從 `wrangler.toml` 複製一份 `.env.production.wrangler.toml`，將 `DB` 綁定中的資料庫名稱及 ID 改成正式 D1，並依部署主機設定路由。使用自訂網域時，在頂層設定 `workers_dev = false`、`preview_urls = false` 及 `routes = [{ pattern = "app.example.net", custom_domain = true }]`。正式的 Worker Secrets 與設定檔不納入 Git。
+
+```sh
+npm run build:deploy
+npx wrangler d1 migrations apply DB --remote --config .env.production.wrangler.toml
+npx wrangler deploy --config .env.production.wrangler.toml
+```
+
+`build:deploy` 由已提交的程式碼建置瀏覽器、Worker 與對應原始碼封存；部署版的頁尾可下載該版本的 AGPL 原始碼。
+
 ## 驗證
 
 ```sh
