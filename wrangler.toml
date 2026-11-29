@@ -28,3 +28,11 @@ binding = "DB"
 database_name = "utomind"
 database_id = "00000000-0000-4000-8000-000000000002"
 migrations_dir = "worker/migrations"
+
+[[durable_objects.bindings]]
+name = "WORKSPACE_SYNC"
+class_name = "WorkspaceSync"
+
+[[migrations]]
+tag = "workspace-sync-v1"
+new_sqlite_classes = ["WorkspaceSync"]

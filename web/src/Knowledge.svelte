@@ -8,6 +8,7 @@
   import { downloadCourseMarkdown } from './lib/course-markdown';
   import { CourseChangedError, type Course, type CourseRepository, type CourseStatus } from './lib/courses';
   import type { NoteRepository } from './lib/notes';
+  import { getWorkspaceChanges } from './lib/workspace-sync';
 
   let { notes, cards, courses, aiSettings, onhome }: {
     notes: NoteRepository;
@@ -19,11 +20,13 @@
 
   let savedCourses = $state.raw<Course[]>([]);
   let selectedId = $state<string | null>(null);
+  let lastSelected = $state.raw<Course | null>(null);
   let cardView = $state<'library' | 'course' | 'review' | null>(null);
   let loading = $state(true);
   let loadFailed = $state(false);
   let nameDraft = $state('');
-  let renaming = $state(false);
+  let renameBase = $state.raw<Course | null>(null);
+  const renaming = $derived(renameBase !== null);
   let saving = $state(false);
   let saveError = $state('');
   let exportingId = $state<string | null>(null);
@@ -31,7 +34,9 @@
   const exportLifetime = new AbortController();
   let courseListRequest = 0;
   const courseById = $derived(new Map(savedCourses.map((course) => [course.id, course])));
-  const selected = $derived(selectedId === null ? null : courseById.get(selectedId) ?? null);
+  const selected = $derived(selectedId === null ? null : courseById.get(selectedId) ?? lastSelected);
+  const courseUnavailable = $derived(selectedId !== null && !courseById.has(selectedId));
+  const renameStale = $derived(renameBase !== null && renameBase.version !== courseById.get(renameBase.id)?.version);
   const backLabel = $derived(selected ? '返回筆記列表' : '返回課程總覽');
 
   function courseName(id: string) {
@@ -43,7 +48,7 @@
     const latest = await courses.list();
     if (request !== courseListRequest) return;
     savedCourses = latest;
-    if (selectedId !== null && !latest.some(({ id }) => id === selectedId)) showOverview();
+    if (selectedId !== null) lastSelected = courseById.get(selectedId) ?? lastSelected;
   }
 
   async function refreshCourses() {
@@ -59,20 +64,23 @@
   }
 
   function editName(course: Course | null) {
-    renaming = course !== null;
+    renameBase = course;
     nameDraft = course?.name ?? '';
     saveError = '';
   }
 
   function showOverview() {
     selectedId = null;
+    lastSelected = null;
     cardView = null;
     editName(null);
   }
 
   async function openCourse(id: string) {
     await refreshCourses();
-    if (!loadFailed && courseById.has(id)) {
+    const course = courseById.get(id);
+    if (!loadFailed && course) {
+      lastSelected = course;
       selectedId = id;
       editName(null);
     }
@@ -84,6 +92,7 @@
       const saved = await courses.changeStatus(base, status);
       ++courseListRequest;
       savedCourses = savedCourses.map((course) => course.id === saved.id ? saved : course);
+      if (selectedId === saved.id) lastSelected = saved;
     } finally {
       saving = false;
     }
@@ -118,8 +127,8 @@
   async function saveName(event: SubmitEvent) {
     event.preventDefault();
     const name = nameDraft.trim();
-    if (!name || saving || loading || loadFailed) return;
-    const base = renaming ? selected : null;
+    if (!name || saving || loading || loadFailed || renameStale) return;
+    const base = renameBase;
     saving = true;
     saveError = '';
     try {
@@ -128,6 +137,7 @@
       savedCourses = base
         ? savedCourses.map((course) => course.id === saved.id ? saved : course)
         : [saved, ...savedCourses.filter(({ id }) => id !== saved.id)];
+      if (selectedId === saved.id) lastSelected = saved;
       editName(null);
     } catch (error) {
       saveError = error instanceof CourseChangedError
@@ -138,7 +148,13 @@
     }
   }
 
-  onMount(() => { void refreshCourses(); });
+  const subscribe = getWorkspaceChanges();
+  onMount(() => {
+    void refreshCourses();
+    return subscribe((change) => {
+      if (change.kind === 'course' || change.kind === 'reconcile') void readCourses().catch(() => {});
+    });
+  });
   onDestroy(() => exportLifetime.abort());
 </script>
 
@@ -154,7 +170,7 @@
     <label for="course-name">課名</label>
     <div>
       <input id="course-name" type="text" bind:value={nameDraft} disabled={saving} required autocomplete="off" />
-      <button type="submit" class="primary-button" disabled={!nameDraft.trim() || loading || saving || loadFailed}>
+      <button type="submit" class="primary-button" disabled={!nameDraft.trim() || loading || saving || loadFailed || renameStale}>
         {renaming ? '儲存課名' : '建立課程'}
       </button>
       {#if renaming}
@@ -162,6 +178,7 @@
       {/if}
     </div>
     {#if saveError}<p role="alert">{saveError}</p>{/if}
+    {#if renameStale}<p role="alert">課程已變更。可先複製未儲存的課名，取消後再更名。</p>{/if}
     {#if renaming && (saveError || loadFailed)}
       <button type="button" class="secondary-button" onclick={refreshCourses} disabled={saving || loading}>重新整理課程</button>
     {/if}
@@ -193,15 +210,15 @@
 
 {#if selected}
   {#key selected.id}
-    <CourseNotes course={selected} {notes} {cards} {aiSettings} {courseName} refreshCourseNames={readCourses}
+    <CourseNotes course={selected} {courseUnavailable} {notes} {cards} {aiSettings} {courseName} refreshCourseNames={readCourses}
       visible={cardView === null} onoverview={showOverview} ongraduate={(base) => changeCourseStatus(base, 'graduated')}
       busy={saving || loading || renaming}>
       {#snippet actions(opening: boolean)}
         {@render globalActions(opening || saving || loading || renaming)}
-        {#if cards}
+        {#if cards && !courseUnavailable}
           <button type="button" class="secondary-button" onclick={() => cardView = 'course'} disabled={opening || saving || loading || renaming}>課程卡片</button>
         {/if}
-        {#if selected && !renaming}
+        {#if selected && !renaming && !courseUnavailable}
           {@const course = selected}
           <button type="button" class="secondary-button" onclick={() => exportCourse(course.id)}
             disabled={opening || saving || loading || exportingId !== null}>

@@ -51,13 +51,15 @@ test('筆記仍可讀取及搜尋，但畢業或恢復前的草稿及刪除請�
   const notePath = `/api/notes/${id}`;
   const envelope = opaqueEnvelope(1);
   const draft = { ...opaqueEnvelope(2), courseId, searchIndex: '0'.repeat(4096) };
-  const putNote = (path: string, courseVersion: number) => request.put(path, { headers, data: { ...draft, courseVersion } });
+  const putNote = (path: string, courseVersion: number) => request.put(path, {
+    headers, data: { ...draft, courseVersion, baseVersion: path === notePath ? 1 : 0 },
+  });
   const deleteNote = (courseVersion: number) => request.delete(notePath, {
     headers, data: { baseVersion: 1, courseVersion },
   });
 
   const saved = await request.put(notePath, {
-    headers, data: { ...envelope, courseId, courseVersion: 1, searchIndex: 'f'.repeat(4096) },
+    headers, data: { ...envelope, courseId, courseVersion: 1, baseVersion: 0, searchIndex: 'f'.repeat(4096) },
   });
   expect(saved.status()).toBe(200);
   const graduate = await request.patch(coursePath, { headers, data: { baseVersion: 1, status: 'graduated' } });
@@ -92,11 +94,11 @@ test('筆記的課程歸屬不可省略或搬移，密文搜尋候選依課程�
   const path = `/api/notes/${id}`;
   const envelope = opaqueEnvelope(3);
   expect((await request.put(path, { headers, data: envelope })).status()).toBe(400);
-  expect((await request.put(path, { headers, data: { ...envelope, courseId: randomUUID(), courseVersion: 1 } })).status()).toBe(409);
-  const written = await request.put(path, { headers, data: { ...envelope, courseId, courseVersion: 1, searchIndex: 'f'.repeat(4096) } });
+  expect((await request.put(path, { headers, data: { ...envelope, courseId: randomUUID(), courseVersion: 1, baseVersion: 0 } })).status()).toBe(409);
+  const written = await request.put(path, { headers, data: { ...envelope, courseId, courseVersion: 1, baseVersion: 0, searchIndex: 'f'.repeat(4096) } });
   expect(written.status()).toBe(200);
   expect(await written.json()).toEqual({ id, courseId, version: 1 });
-  expect((await request.put(path, { headers, data: { ...opaqueEnvelope(4), courseId: otherId, courseVersion: 1 } })).status()).toBe(409);
+  expect((await request.put(path, { headers, data: { ...opaqueEnvelope(4), courseId: otherId, courseVersion: 1, baseVersion: 1 } })).status()).toBe(409);
 
   const expected = { id, courseId, version: 1, courseVersion: 1, courseStatus: 'active', envelope };
   expect(await (await request.get(path, { headers })).json()).toEqual(expected);

@@ -1,7 +1,7 @@
 mod review;
 mod store;
 
-use crate::VerifiedOwner;
+use crate::{VerifiedOwner, WorkspaceChange};
 use crate::courses::{
     COURSE_ID_WRITE_BYTES, COURSE_VERSION_WRITE_BYTES, course_filter, is_course_version,
 };
@@ -78,6 +78,7 @@ pub(crate) async fn route(
     env: &Env,
     _owner: VerifiedOwner,
     now: impl FnOnce() -> u64,
+    on_commit: impl FnOnce(WorkspaceChange),
 ) -> ApiResult<Response> {
     let path = request.path();
     if path == CARDS_PATH {
@@ -120,6 +121,7 @@ pub(crate) async fn route(
             .review(id, submission, now())
             .await?
             .ok_or(Problem::ReviewUnavailable)?;
+        on_commit(WorkspaceChange::Cards);
         return Ok(Response::from_json(&schedule)?);
     }
 
@@ -147,6 +149,7 @@ pub(crate) async fn route(
         }
         let store = CardStore::new(env.d1("DB")?);
         if let Some(card) = store.update(id, &edit, now()).await? {
+            on_commit(WorkspaceChange::Cards);
             return Ok(Response::from_json(&card)?);
         }
         if let Some(generation) = edit.notebook_generation
@@ -177,6 +180,7 @@ pub(crate) async fn route(
     }
     let store = CardStore::new(env.d1("DB")?);
     if let Some(card) = store.insert(id, &acceptance, now()).await? {
+        on_commit(WorkspaceChange::Cards);
         return Ok(Response::from_json(&card)?.with_status(201));
     }
     if store.exists(id).await? {

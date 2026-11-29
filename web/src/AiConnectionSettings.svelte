@@ -1,8 +1,9 @@
 <script lang="ts">
-  import { onDestroy, onMount, type Snippet } from 'svelte';
+  import { onDestroy, onMount, untrack, type Snippet } from 'svelte';
   import AiErrorMessage from './AiErrorMessage.svelte';
   import { AiSettingsChangedError, type AiConsent, type AiSettingsRepository, type ConsentedAiSettings, type SavedAiSettings } from './lib/ai-settings';
   import { AiServiceError, normalizeAiBaseUrl, relayUnavailable } from './lib/openai-client';
+  import { getWorkspaceChanges } from './lib/workspace-sync';
 
   let { repository, visible, disabled, onload, children }: {
     repository: AiSettingsRepository;
@@ -22,10 +23,12 @@
   let operation = $state<'load' | 'approve' | 'list' | 'save' | 'withdraw' | null>('load');
   let error = $state<string | AiServiceError>('');
   let notice = $state('');
+  let refreshPending = $state(false);
+  let staleDraft = $state(false);
 
   const locked = $derived(disabled || operation !== null);
   const canonicalUrl = $derived(normalizedAddress(baseUrl));
-  const matchingSavedConsent = $derived(saved?.consent?.baseUrl === canonicalUrl ? saved.consent : null);
+  const matchingSavedConsent = $derived(!staleDraft && saved?.consent?.baseUrl === canonicalUrl ? saved.consent : null);
   const matchingDraftConsent = $derived(draftConsent?.baseUrl === canonicalUrl ? draftConsent : null);
   const consent = $derived(matchingDraftConsent ?? matchingSavedConsent);
   const changed = $derived((canonicalUrl ?? baseUrl) !== (saved?.settings.baseUrl ?? '')
@@ -34,23 +37,47 @@
     ? { settings: saved.settings, version: saved.version, consent: matchingSavedConsent } : null);
 
   const lifetime = new AbortController();
-  onMount(() => { void load(); });
+  const subscribe = getWorkspaceChanges();
+  onMount(() => {
+    void load();
+    return subscribe((change) => {
+      if (change.kind === 'reconcile' || (change.kind === 'aiSettings' && change.version > (saved?.version ?? 0))) {
+        refreshPending = true;
+      }
+    });
+  });
   onDestroy(() => lifetime.abort());
 
-  async function load() {
+  $effect(() => {
+    if (refreshPending && operation === null) untrack(() => { void load(true); });
+  });
+
+  async function load(background = false) {
+    refreshPending = false;
     operation = 'load';
-    ready = false;
-    error = '';
-    notice = '';
+    if (!background) {
+      error = '';
+      notice = '';
+    }
     try {
       const loaded = await repository.load();
+      if (lifetime.signal.aborted) return;
+      const versionChanged = loaded.saved?.version !== saved?.version;
+      const preserveDraft = background && ready && (changed || draftConsent !== null || staleDraft);
+      if (preserveDraft && versionChanged) {
+        staleDraft = true;
+        draftConsent = null;
+      }
       saved = loaded.saved;
       relayEnabled = loaded.relayEnabled;
-      draftConsent = null;
-      baseUrl = saved?.settings.baseUrl ?? '';
-      apiKey = saved?.settings.apiKey ?? '';
-      model = saved?.settings.model ?? '';
-      models = model ? [model] : [];
+      if (!preserveDraft && (!background || !ready || versionChanged)) {
+        staleDraft = false;
+        draftConsent = null;
+        baseUrl = saved?.settings.baseUrl ?? '';
+        apiKey = saved?.settings.apiKey ?? '';
+        model = saved?.settings.model ?? '';
+        models = model ? [model] : [];
+      }
       ready = true;
       onload(relayEnabled, saved?.consent != null);
     } catch {
@@ -58,6 +85,11 @@
     } finally {
       operation = null;
     }
+  }
+
+  function reload() {
+    if ((changed || draftConsent || staleDraft) && !window.confirm('確定放棄未儲存的 AI 設定並載入已儲存版本？')) return;
+    void load();
   }
 
   function normalizedAddress(value: string) {
@@ -88,6 +120,7 @@
   }
 
   async function approve() {
+    if (staleDraft) return;
     operation = 'approve';
     clearFeedback();
     try {
@@ -118,6 +151,7 @@
   }
 
   async function save() {
+    if (staleDraft) return;
     operation = 'save';
     clearFeedback();
     try {
@@ -167,7 +201,7 @@
       <div class="consent" role="group" aria-label="AI 轉發同意">
         <p>Worker 在這次請求中可看見明文 API 金鑰、連線資料，以及提示詞與 AI 回覆（如有）。這些資料只用於該次轉發，不會寫入儲存、日誌、追蹤或快取。</p>
         <p>同意只適用於這個 API 基底網址及上述資料範圍。每次操作仍由你送出，也可以撤回已儲存的同意。</p>
-        <button type="button" class="secondary-button" onclick={approve} disabled={!baseUrl.trim()}>同意 AI 轉發</button>
+        <button type="button" class="secondary-button" onclick={approve} disabled={staleDraft || !baseUrl.trim()}>同意 AI 轉發</button>
       </div>
     {/if}
     <div class="actions">
@@ -181,13 +215,14 @@
       </select>
     </label>
     <div class="actions">
-      <button type="button" class="secondary-button" onclick={save} disabled={!model || (!changed && !matchingDraftConsent)}>儲存 AI 設定</button>
+      <button type="button" class="secondary-button" onclick={save} disabled={staleDraft || !model || (!changed && !matchingDraftConsent)}>儲存 AI 設定</button>
       {#if saved?.hasStoredConsent}
         <button type="button" class="secondary-button" onclick={withdraw}>撤回 AI 轉發同意</button>
       {/if}
     </div>
   </fieldset>
-  <button type="button" class="secondary-button" onclick={load} disabled={locked}>重新讀取設定</button>
+  <button type="button" class="secondary-button" onclick={reload} disabled={locked}>重新讀取設定</button>
+  {#if staleDraft}<p role="status">另一台裝置已更新 AI 設定或同意。此裝置的草稿仍保留，可在重新讀取前先複製。</p>{/if}
   {#if operation === 'load'}<p aria-live="polite">正在讀取已儲存的 AI 設定…</p>{/if}
   {#if operation === 'list'}<p aria-live="polite">正在從所選服務讀取模型…</p>{/if}
   <AiErrorMessage {error} />

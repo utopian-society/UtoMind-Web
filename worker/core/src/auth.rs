@@ -15,7 +15,7 @@ const SESSION_COOKIE: &str = "__Host-utomind-session";
 const SESSION_AGE_SECONDS: u64 = 30 * 24 * 60 * 60;
 
 /// A verified D1 session. The ID is independent of the bearer cookie and its digest.
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 pub struct OwnerSession {
     pub id: String,
     pub expires_at: u64,

@@ -59,7 +59,7 @@ test('下載課程最新已存的完整筆記，保留各種區塊並將輸入�
     const id = randomUUID();
     const envelope = await encryptJson(dataKey, `cornell-note:${id}`, document);
     const saved = await page.request.put(`/api/notes/${id}`, {
-      headers: ownerHeaders, data: { ...envelope, courseId, courseVersion: 1 },
+      headers: ownerHeaders, data: { ...envelope, courseId, courseVersion: 1, baseVersion: 0 },
     });
     expect(saved.status()).toBe(200);
   };
@@ -144,7 +144,7 @@ test('讀取、解密或組檔失敗都不下載部分檔案，問題排除後�
 
   const unreadable = `/api/notes/${randomUUID()}`;
   const stored = await page.request.put(unreadable, {
-    headers: ownerHeaders, data: { ...opaqueEnvelope(1), courseId, courseVersion: 1 },
+    headers: ownerHeaders, data: { ...opaqueEnvelope(1), courseId, courseVersion: 1, baseVersion: 0 },
   });
   expect(stored.status()).toBe(200);
   await expectFailedExport();

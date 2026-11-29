@@ -1,10 +1,12 @@
 mod store;
 
-use crate::VerifiedOwner;
 use crate::courses::{
     COURSE_ID_WRITE_BYTES, COURSE_VERSION_WRITE_BYTES, course_filter, is_course_version,
 };
-use crate::http::{ApiResult, Envelope, MAX_SAFE_JS_INTEGER, Problem, is_uuid_v4, read_json};
+use crate::http::{
+    ApiResult, Envelope, MAX_SAFE_JS_INTEGER, MAX_VERSION_DIGITS, Problem, is_uuid_v4, read_json,
+};
+use crate::{VerifiedOwner, WorkspaceChange};
 use serde::Deserialize;
 use serde_json::json;
 use store::NoteStore;
@@ -16,8 +18,13 @@ const SEARCH_PATH: &str = "/api/notes/search";
 const SNAPSHOT_PATH: &str = "/api/notes/snapshot";
 const BLOOM_BITS: u16 = 16_384;
 const BLOOM_DIGITS: usize = BLOOM_BITS as usize / 4;
-const MAX_WRITE_BYTES: usize =
-    256 * 1024 + BLOOM_DIGITS + 32 + COURSE_ID_WRITE_BYTES + COURSE_VERSION_WRITE_BYTES;
+const MAX_WRITE_BYTES: usize = 256 * 1024
+    + BLOOM_DIGITS
+    + 32
+    + COURSE_ID_WRITE_BYTES
+    + COURSE_VERSION_WRITE_BYTES
+    + r#","baseVersion":"#.len()
+    + MAX_VERSION_DIGITS;
 const MAX_SEARCH_BYTES: usize = 4 * 1024;
 const MAX_DELETE_BYTES: usize = 256;
 const MAX_QUERY_POSITIONS: usize = 32 * 4;
@@ -31,6 +38,7 @@ struct NoteWrite {
     search_index: Option<String>,
     course_id: String,
     course_version: u64,
+    base_version: u64,
 }
 
 #[derive(Deserialize)]
@@ -51,6 +59,7 @@ pub(crate) async fn route(
     mut request: Request,
     env: &Env,
     _owner: VerifiedOwner,
+    on_commit: impl FnOnce(WorkspaceChange),
 ) -> ApiResult<Response> {
     let path = request.path();
     if path == NOTES_PATH {
@@ -124,6 +133,9 @@ pub(crate) async fn route(
             if !is_uuid_v4(&write.course_id) || !is_course_version(write.course_version) {
                 return Err(Problem::InvalidCourse);
             }
+            if write.base_version >= MAX_SAFE_JS_INTEGER {
+                return Err(Problem::InvalidNoteVersion);
+            }
             let search_index = write.search_index.as_deref();
             if search_index.is_some_and(|index| !is_bloom_index(index)) {
                 return Err(Problem::InvalidSearch);
@@ -133,11 +145,17 @@ pub(crate) async fn route(
                     id,
                     &write.course_id,
                     write.course_version,
+                    write.base_version,
                     &envelope,
                     search_index,
                 )
                 .await?
                 .ok_or(Problem::NoteChanged)?;
+            on_commit(WorkspaceChange::Note {
+                id: id.into(),
+                course_id: write.course_id,
+                version: Some(version.version),
+            });
             Ok(Response::from_json(&version)?)
         }
         Method::Delete => {
@@ -149,12 +167,15 @@ pub(crate) async fn route(
             if !is_course_version(deletion.course_version) {
                 return Err(Problem::InvalidCourse);
             }
-            let removed = NoteStore::new(env.d1("DB")?)
+            let course_id = NoteStore::new(env.d1("DB")?)
                 .remove(id, deletion.base_version, deletion.course_version)
-                .await?;
-            if !removed {
-                return Err(Problem::NoteChanged);
-            }
+                .await?
+                .ok_or(Problem::NoteChanged)?;
+            on_commit(WorkspaceChange::Note {
+                id: id.into(),
+                course_id,
+                version: None,
+            });
             Ok(Response::empty()?.with_status(204))
         }
         _ => Err(Problem::MethodNotAllowed("GET, PUT, DELETE")),

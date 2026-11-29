@@ -6,19 +6,29 @@
   import type { CardRepository } from './lib/cards';
   import type { CourseRepository } from './lib/courses';
   import type { NoteRepository } from './lib/notes';
+  import { setWorkspaceChanges, type ConnectWorkspace } from './lib/workspace-sync';
   import './style.css';
 
   const brandIcon = new URL('./assets/utomind-icon.svg?no-inline', import.meta.url).href;
-  let { notes, cards, courses, aiSettings, lockedContent, accountControls }: {
+  let { notes, cards, courses, aiSettings, connectWorkspace, lockedContent, accountControls }: {
     notes?: NoteRepository;
     cards?: CardRepository;
     courses?: CourseRepository;
     aiSettings?: AiSettingsRepository;
+    connectWorkspace?: ConnectWorkspace;
     lockedContent?: Snippet;
     accountControls?: Snippet;
   } = $props();
   let inKnowledge = $state(false);
   const goHome = () => { inKnowledge = false; };
+  const listeners = new Set<Parameters<ConnectWorkspace>[0]>();
+  setWorkspaceChanges((listener) => {
+    listeners.add(listener);
+    return () => { listeners.delete(listener); };
+  });
+  $effect(() => connectWorkspace?.((change) => {
+    for (const listener of listeners) listener(change);
+  }));
 </script>
 
 <svelte:head>

@@ -245,7 +245,6 @@ test('空白筆記列儲存後仍可評估與認收同一完成版本的回覆',
   const other = await secondDevice(browser, page);
   try {
     const device = await other.newPage();
-    await openSavedNote(device, noteId);
     const addBlankRow = async (tab: Page) => {
       await tab.getByRole('button', { name: '寫提示題', exact: true }).click();
       await tab.getByRole('button', { name: '新增筆記列' }).click();
@@ -255,11 +254,12 @@ test('空白筆記列儲存後仍可評估與認收同一完成版本的回覆',
       await expect(tab.getByRole('status')).toHaveText(/^已儲存 · 版本 \d+$/);
       await expect(tab.getByText('已完成', { exact: true })).toBeVisible();
     };
+    await addBlankRow(page);
+    await openSavedNote(device, noteId);
     await addBlankRow(device);
     await evaluateReply(page, cardReply(requestId, [rowAlias]));
     const candidate = page.getByRole('article', { name: '候選卡片 1' });
     await expect(candidate).toBeVisible();
-    await addBlankRow(page);
     const accepted = watchAcceptance(page, 201);
     await candidate.getByRole('button', { name: '認收' }).click();
     await accepted;
@@ -294,6 +294,9 @@ test('評估及認收都拒絕來源已重新完成的舊版本，即使出題�
     expect(nextAlias).not.toBe(rowAlias);
     await evaluateReply(page, cardReply(await promptRequestId(page), [nextAlias]));
     await expect(candidate).toBeVisible();
+    await candidate.getByRole('button', { name: '編輯雙面' }).click();
+    const candidateDraft = candidate.getByRole('textbox', { name: '正面', exact: true });
+    await candidateDraft.fill('尚未儲存的候選卡片草稿');
     await completeNewVersion(changed, '交換因數順序也得到十二。');
     await completeNewVersion(changed, '乘法表示等量相加。');
 
@@ -303,7 +306,8 @@ test('評估及認收都拒絕來源已重新完成的舊版本，即使出題�
     });
     await candidate.getByRole('button', { name: '認收' }).click();
     await expect(stale).toContainText('請使用最新完成版本重新產生提示詞');
-    await expect(candidate).toHaveCount(0);
+    await expect(candidateDraft).toHaveValue('尚未儲存的候選卡片草稿');
+    await expect(candidate.getByRole('button', { name: '認收' })).toBeDisabled();
     expect(writes).toEqual([]);
   } finally {
     await other.close();
@@ -338,7 +342,7 @@ for (const change of ['更新', '刪除'] as const) {
       expect(rejected.status()).toBe(409);
       expect(await rejected.json()).toEqual({ error: 'notebook_changed' });
       await expect(page.getByRole('alert')).toContainText('請使用最新完成版本重新產生提示詞');
-      await expect(candidate).toHaveCount(0);
+      await expect(candidate.getByRole('button', { name: '認收' })).toBeDisabled();
 
       const stored = await other.request.get('/api/cards', { headers: { Authorization: `Bearer ${fixture.token}` } });
       expect(stored.ok()).toBeTruthy();
