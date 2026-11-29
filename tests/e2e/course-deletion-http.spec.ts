@@ -44,11 +44,37 @@ test('筆記併發替換但數量未變時，舊確認不能刪除課程', async
   expect((await request.delete(path, { data: confirmed })).status()).toBe(401);
   expect((await request.patch(path, { headers, data: { baseVersion: 1, status: 'graduated' } })).status()).toBe(200);
   expect((await request.delete(path, { headers, data: confirmed })).status()).toBe(409);
-  expect((await request.delete(path, {
-    headers, data: { ...confirmed, baseVersion: 2 },
-  })).status()).toBe(204);
+  const latest = { headers, data: { ...confirmed, baseVersion: 2 } };
+  const simultaneous = await Promise.all([request.delete(path, latest), request.delete(path, latest)]);
+  expect(simultaneous.map((response) => response.status()).sort()).toEqual([204, 409]);
   expect((await request.get(path, { headers })).status()).toBe(404);
   expect((await request.get(`/api/notes/${replacement}`, { headers })).status()).toBe(404);
+});
+
+test('刪除確認後認收新卡，須重新確認新的卡片範圍', async ({ request }) => {
+  const courseId = await createOpaqueCourse(request);
+  const cardId = randomUUID();
+  const path = `/api/courses/${courseId}`;
+  await saveNote(request, courseId);
+  const preview = await readScope(request, courseId);
+  const { notebookGeneration } = await (await request.get('/api/notes/snapshot', { headers })).json();
+
+  try {
+    expect((await request.put(`/api/cards/${cardId}`, {
+      headers, data: { courseId, courseVersion: 1, notebookGeneration, envelope: opaqueEnvelope(5) },
+    })).status()).toBe(201);
+    expect((await request.delete(path, {
+      headers, data: { baseVersion: 1, membershipVersion: preview.membershipVersion },
+    })).status()).toBe(409);
+
+    const latest = await readScope(request, courseId);
+    expect(latest).toMatchObject({ course: preview.course, noteCount: 1, cardCount: 1 });
+    expect((await request.delete(path, {
+      headers, data: { baseVersion: 1, membershipVersion: latest.membershipVersion },
+    })).status()).toBe(204);
+  } finally {
+    fixtureD1(`DELETE FROM cards WHERE id = '${cardId}'`);
+  }
 });
 
 test('課程刪除交易失敗時保留筆記索引與複習進度，成功後拒絕舊寫入且保留另一門課', async ({ request }) => {
