@@ -114,6 +114,7 @@ export function registerAiSettings() {
         expect((await conflicting).status()).toBe(409);
         await expect(device.getByRole('alert')).toContainText('另一台裝置已更新 AI 設定');
         await expect(key).toHaveValue('sk-fixture-unsaved-draft');
+        device.once('dialog', (dialog) => dialog.accept());
         await device.getByRole('button', { name: '重新讀取設定' }).click();
         await expect(model).toHaveValue('fixture-other-model');
         await expect(key).toHaveValue('sk-fixture-replaced-key');

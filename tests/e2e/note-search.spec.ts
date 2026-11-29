@@ -138,7 +138,7 @@ test('D1 拒絕提交時不留下新筆記或新索引，重試成功才更新�
 
     const failedCreate = await request.put(`/api/notes/${newId}`, {
       headers,
-      data: { ...envelope, courseId, courseVersion, searchIndex: 'f'.repeat(4096) },
+      data: { ...envelope, courseId, courseVersion, baseVersion: 0, searchIndex: 'f'.repeat(4096) },
     });
     expect(failedCreate.status()).toBe(500);
     expect((await request.get(`/api/notes/${newId}`, { headers })).status()).toBe(404);

@@ -12,6 +12,7 @@
     type OwnerSessionStatus, type SignedInOwner,
   } from './lib/owner-session';
   import type { WorkspaceRequest } from './lib/workspace-request';
+  import { watchWorkspace, type ConnectWorkspace } from './lib/workspace-sync';
 
   let session = $state.raw<OwnerSessionStatus>();
   let workspace = $state.raw<ReturnType<typeof workspaceFor>>();
@@ -30,11 +31,13 @@
       if (response.status === 401) forgetSession(current);
       return response;
     };
+    const connectWorkspace: ConnectWorkspace = (receive) => watchWorkspace(receive, () => forgetSession(current));
     return {
       notes: createNoteRepository(keys, request),
       cards: createCardRepository(keys.dataKey, request),
       courses: createCourseRepository(keys.dataKey, request),
       aiSettings: createAiSettingsRepository(keys.dataKey, request),
+      connectWorkspace,
     };
   }
 

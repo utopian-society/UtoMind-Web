@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, tick, untrack, type Snippet } from 'svelte';
+  import { onMount, tick, untrack, type Snippet } from 'svelte';
   import ContentField from './ContentField.svelte';
   import ContentToolbar from './ContentToolbar.svelte';
   import RecallReview from './RecallReview.svelte';
@@ -7,22 +7,24 @@
   import { insertContentBlock, type ContentInsertion } from './lib/content-editor';
   import { cornellSteps, newCornellRow, type CornellNote, type CornellRow, type CornellStep } from './lib/cornell';
   import { confirmCornellNote, reviewCornellNote, reviseCornellNote } from './lib/cornell-review';
-  import { CourseChangedError } from './lib/courses';
+  import { CourseChangedError, type Course, type CourseReference } from './lib/courses';
   import { NotesRequestError, type NoteRepository, type SavedNote } from './lib/notes';
   import type { StructuredContent } from './lib/structured-content';
+  import { getWorkspaceChanges } from './lib/workspace-sync';
 
-  let { initial, courseLabel, save, remove, onclose, ongraduate, cardGeneration }: {
+  let { initial, courseLabel, currentCourse, notes, onclose, ongraduate, cardGeneration }: {
     initial: Omit<SavedNote, 'version'> & { version: number | null };
     courseLabel: string;
-    save: NoteRepository['save'];
-    remove: NoteRepository['remove'];
+    currentCourse: Course | null | undefined;
+    notes: NoteRepository;
     onclose: () => void;
-    ongraduate: () => Promise<void>;
-    cardGeneration?: Snippet<[string]>;
+    ongraduate: (base: CourseReference) => Promise<void>;
+    cardGeneration?: Snippet<[string, CourseReference, boolean]>;
   } = $props();
 
   const startingPoint = untrack(() => initial);
-  const readOnly = startingPoint.courseStatus === 'graduated';
+  let base = $state.raw(startingPoint);
+  const readOnly = $derived(base.courseStatus === 'graduated');
   let document = $state.raw(startingPoint.document);
   let status = $state<SaveStatus>({ phase: 'idle', version: startingPoint.version });
   let leaving = $state(false);
@@ -33,6 +35,13 @@
   let graduationError = $state('');
   let draftNotice = $state('');
   let saveConflict = $state(false);
+  let missing = $state(false);
+  let latest = $state.raw<SavedNote | null>(null);
+  const latestReview = $derived(latest ? reviewCornellNote(latest.document) : null);
+  let viewingSaved = $state(false);
+  let hasCardTools = $state(false);
+  let invalidated = $state(false);
+  const canGenerate = $derived(!missing && !readOnly && !saveConflict && document.confirmation !== null);
   let wasCompleted = $state(startingPoint.document.confirmation !== null);
   const review = $derived(reviewCornellNote(document));
   const guidance: Record<CornellStep, { label: string; hint: string }> = {
@@ -66,19 +75,119 @@
     const rowNumber = document.rows.findIndex((row) => row.id === address.rowId) + 1;
     return `筆記列 ${rowNumber} · ${label}`;
   });
-  let editor: HTMLDivElement;
+  let editor = $state<HTMLDivElement>();
+  let disposed = false;
+  let reconciling = false;
+  let reconcilePending = false;
+  const subscribe = getWorkspaceChanges();
 
-  const autosave = createNoteAutosave(startingPoint.version, async (snapshot) => {
+  const autosave = createNoteAutosave(startingPoint.version, async (snapshot, baseVersion) => {
     try {
-      return await save(startingPoint.id, snapshot, startingPoint);
+      return await notes.save(base.id, snapshot, base, baseVersion);
     } catch (error) {
-      saveConflict = error instanceof NotesRequestError && error.status === 409;
+      if (error instanceof NotesRequestError && error.status === 409) {
+        holdDraft();
+        reconcilePending = true;
+      }
       throw error;
     }
   }, (next) => {
     status = next;
+    if (reconcilePending && next.phase !== 'saving') reconcile();
   });
-  onDestroy(autosave.dispose);
+
+  function holdDraft() {
+    saveConflict = true;
+    invalidated = true;
+    autosave.blockStaleDraft();
+  }
+
+  function useSaved(note: SavedNote) {
+    base = note;
+    document = note.document;
+    wasCompleted = note.document.confirmation !== null;
+    saveConflict = false;
+    missing = false;
+    latest = null;
+    viewingSaved = false;
+    draftNotice = '';
+    autosave.useSavedVersion(note.version);
+  }
+
+  async function readLatest() {
+    if (status.version === null && !saveConflict) return;
+    let loaded: SavedNote | null;
+    try {
+      loaded = await notes.load(base.id);
+    } catch (error) {
+      if (!(error instanceof NotesRequestError && error.status === 404)) return;
+      loaded = null;
+    }
+    if (disposed) return;
+    if (status.phase === 'saving') {
+      reconcilePending = true;
+      return;
+    }
+    if (!loaded) {
+      // A never-saved draft may have a stale course without a saved note to show.
+      if (status.version === null) return;
+      missing = true;
+      latest = null;
+      invalidated = true;
+      if (status.phase !== 'idle') holdDraft();
+      return;
+    }
+    if (loaded.version < (status.version ?? 0) || loaded.courseVersion < base.courseVersion) return;
+    if (loaded.version === status.version && loaded.courseVersion === base.courseVersion) return;
+    invalidated = true;
+    if (status.phase === 'idle') useSaved(loaded);
+    else {
+      latest = loaded;
+      holdDraft();
+    }
+  }
+
+  function reconcile() {
+    reconcilePending = true;
+    if (disposed || reconciling || status.phase === 'saving') return;
+    reconcilePending = false;
+    reconciling = true;
+    void readLatest().finally(() => {
+      reconciling = false;
+      if (reconcilePending) reconcile();
+    });
+  }
+
+  onMount(() => {
+    const unsubscribe = subscribe((change) => {
+      if (change.kind === 'reconcile'
+        || (change.kind === 'course' && change.id === base.courseId)
+        || (change.kind === 'note' && change.id === base.id && (change.version === null || change.version > (status.version ?? 0)))) {
+        reconcile();
+      }
+    });
+    return () => {
+      unsubscribe();
+      disposed = true;
+      autosave.dispose();
+    };
+  });
+
+  // An unsaved note has no D1 record to reconcile; use the refreshed course instead.
+  $effect(() => {
+    if (status.version !== null || status.phase === 'saving' || currentCourse === undefined) return;
+    if (currentCourse?.version === base.courseVersion) return;
+    const course = currentCourse;
+    untrack(() => {
+      missing = course === null;
+      if (status.phase !== 'idle') holdDraft();
+      else if (course) base = { ...base, courseVersion: course.version, courseStatus: course.status };
+    });
+  });
+
+  $effect(() => {
+    if (canGenerate && status.version !== null && status.phase === 'idle' && document.step === 'summary') hasCardTools = true;
+  });
 
   $effect(() => {
     if (status.phase === 'idle') return;
@@ -91,7 +200,7 @@
   });
 
   function edit(next: CornellNote) {
-    if (readOnly || graduation !== 'idle') return;
+    if (readOnly || (missing && status.phase === 'idle') || graduation !== 'idle') return;
     document = reviseCornellNote(document, next);
     autosave.edit(document);
   }
@@ -149,7 +258,7 @@
       : document.rows.find((row) => row.id === address.rowId)?.[address.field];
     const selector = address.field === 'summary' ? '[data-note-field="summary"]'
       : `[data-note-row-id="${address.rowId}"] [data-note-field="${address.field}"]`;
-    const field = editor.querySelector<HTMLElement>(selector);
+    const field = editor?.querySelector<HTMLElement>(selector);
     if (content && field) {
       void insertContentBlock(field, content, address.blockId, insertion, (next) => editField(address, next));
     }
@@ -188,7 +297,7 @@
         graduationError = '草稿尚未儲存，課程尚未畢業。';
         return;
       }
-      await ongraduate();
+      await ongraduate(base);
       onclose();
     } catch (error) {
       graduationError = error instanceof CourseChangedError
@@ -212,6 +321,15 @@
     if (window.confirm('確定放棄這份未儲存草稿？')) onclose();
   }
 
+  function viewSavedVersion() {
+    viewingSaved = !viewingSaved;
+    if (viewingSaved) reconcile();
+  }
+
+  function discardAndUseSaved() {
+    if (latest && window.confirm('確定放棄本機草稿並載入已儲存版本？')) useSaved(latest);
+  }
+
   async function deleteNote() {
     const { phase, version } = status;
     if (phase !== 'idle' || version === null || leaving || confirming || deleting) return;
@@ -219,7 +337,7 @@
     deleting = true;
     deletionError = '';
     try {
-      await remove({ id: startingPoint.id, version, courseVersion: startingPoint.courseVersion });
+      await notes.remove({ id: base.id, version, courseVersion: base.courseVersion });
       onclose();
     } catch (error) {
       deletionError = error instanceof NotesRequestError && error.status === 409
@@ -235,13 +353,14 @@
 <header class="section-header">
   <div>
     <p class="eyebrow">知識學習 · Cornell 筆記 · {courseLabel}</p>
-    <h1>{document.title.trim() || 'Cornell 筆記'}</h1>
+    <h1>{missing && status.phase === 'idle' ? '筆記已刪除' : document.title.trim() || 'Cornell 筆記'}</h1>
     <code>{startingPoint.id.slice(0, 8)}</code>
   </div>
   <div class="save-feedback">
     <span class:error={status.phase === 'error'} role="status">
-      {#if readOnly}已畢業 · 唯讀
-      {:else if status.phase === 'error'}無法儲存，未儲存草稿仍在這裡。
+      {#if status.phase === 'error'}無法儲存，未儲存草稿仍在這裡。
+      {:else if missing}已無可讀取的儲存版本
+      {:else if readOnly}已畢業 · 唯讀
       {:else if status.phase === 'saving'}儲存中…
       {:else if status.phase === 'pending'}等待自動儲存
       {:else if status.version !== null}已儲存 · 版本 {status.version}
@@ -250,7 +369,7 @@
     {#if !readOnly && status.phase === 'error' && !saveConflict}
       <button type="button" class="secondary-button" onclick={() => autosave.flush()} disabled={graduation !== 'idle'}>重試儲存</button>
     {/if}
-    {#if !readOnly && status.version !== null}
+    {#if !readOnly && !missing && status.version !== null}
       <button
         type="button"
         class="secondary-button delete-note"
@@ -258,7 +377,7 @@
         disabled={status.phase !== 'idle' || leaving || confirming || deleting || graduation !== 'idle'}
       >刪除筆記</button>
     {/if}
-    {#if !readOnly}
+    {#if !readOnly && !missing && !saveConflict}
       <button type="button" class="secondary-button" onclick={startGraduation}
         disabled={status.phase === 'saving' || leaving || confirming || deleting || graduation !== 'idle'}>標為已畢業</button>
     {/if}
@@ -268,11 +387,36 @@
 {#if graduationError}<p role="alert">{graduationError}</p>{/if}
 {#if status.phase === 'error'}
   <div class="save-feedback">
-    {#if saveConflict}<p>筆記或課程已變更。可先複製草稿，再重新開啟筆記。</p>{/if}
+    {#if saveConflict}
+      <p>筆記或課程已變更，保留此裝置上的草稿。</p>
+      <button type="button" class="secondary-button" aria-expanded={viewingSaved} onclick={viewSavedVersion}>
+        {viewingSaved ? '隱藏已儲存版本' : '查看已儲存版本'}
+      </button>
+    {/if}
     <button type="button" class="secondary-button" onclick={copyDraft}>複製未儲存草稿</button>
     <button type="button" class="secondary-button" onclick={discardDraft} disabled={graduation !== 'idle'}>放棄草稿並返回</button>
     {#if draftNotice}<p aria-live="polite">{draftNotice}</p>{/if}
   </div>
+{/if}
+{#if viewingSaved}
+  <section class="saved-version" aria-label="已儲存版本">
+    {#if latest && latestReview}
+      <h2>{latest.document.title.trim() || 'Cornell 筆記'} · 版本 {latest.version}</h2>
+      {#if latest.courseStatus === 'graduated'}<p>已畢業 · 唯讀</p>{/if}
+      {#if latest.document.name.trim()}<p>顯示名稱：{latest.document.name}</p>{/if}
+      {#each latest.document.rows as row, index (row.id)}
+        <h3>筆記列 {index + 1}</h3>
+        <ContentField label="提示題" content={row.cue} />
+        <RecallReview {row} unresolved={latestReview.rows[index].unresolved} />
+      {/each}
+      <ContentField label="全篇小結" content={latest.document.summary} />
+      <button type="button" class="secondary-button" onclick={discardAndUseSaved}>放棄草稿並載入已儲存版本</button>
+    {:else if missing || status.version === null}
+      <p>目前沒有可讀取的已儲存版本。</p>
+    {:else}
+      <p>暫時無法讀取新版。可再次查看，未儲存草稿仍保留。</p>
+    {/if}
+  </section>
 {/if}
 {#if graduation !== 'idle'}
   <section role="group" aria-label="畢業前處理未儲存草稿" class="graduation">
@@ -307,6 +451,7 @@
   </div>
 {/snippet}
 
+{#if !missing || status.phase !== 'idle'}
 <div class="editor" bind:this={editor} inert={deleting || graduation !== 'idle'}>
   {#if readOnly}
     {#if document.name.trim()}<p>顯示名稱：{document.name}</p>{/if}
@@ -413,10 +558,12 @@
     </section>
   {/if}
 </div>
+{/if}
 
-{#if !readOnly && status.version !== null && document.confirmation !== null}
-  <div hidden={status.phase !== 'idle' || document.step !== 'summary'} inert={deleting || graduation !== 'idle'}>
-    {@render cardGeneration?.(startingPoint.id)}
+{#if hasCardTools}
+  <div hidden={!(invalidated && !canGenerate) && (status.phase !== 'idle' || document.step !== 'summary' || !canGenerate)}
+    inert={deleting || graduation !== 'idle'}>
+    {@render cardGeneration?.(base.id, base, !canGenerate)}
   </div>
 {/if}
 
@@ -432,7 +579,8 @@
   }
   .save-feedback { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; }
 
-  .graduation { padding: 1rem; border: 1px solid var(--edge); border-radius: 0.85rem; background: var(--paper); }
+  .graduation, .saved-version { padding: 1rem; border: 1px solid var(--edge); border-radius: 0.85rem; background: var(--paper); }
+  .saved-version { margin-block: 1rem; }
   .graduation p { margin: 0 0 0.75rem; }
 
   .save-feedback span { font-size: 0.9rem; color: var(--green-ink); }
