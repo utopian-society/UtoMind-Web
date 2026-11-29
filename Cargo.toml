@@ -1,5 +1,5 @@
 [workspace]
-members = ["worker", "worker/core", "tests/harness/worker"]
+members = ["worker", "worker/core", "tests/harness/worker", "web/owner-kdf"]
 default-members = ["worker"]
 resolver = "3"
 

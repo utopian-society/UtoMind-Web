@@ -1,11 +1,12 @@
 mod ai_relay;
 mod ai_settings;
+pub mod auth;
 mod cards;
 mod courses;
 mod http;
 mod notes;
 
-use http::Problem;
+use http::{Problem, respond_no_store};
 use worker::{Env, Request, Response, Result};
 
 /// The Worker entry point constructs this only after verifying the sole owner.
@@ -52,10 +53,5 @@ pub async fn serve_workspace_with_notifications(
         Some(owner) => notes::route(request, env, owner).await,
         None => Err(Problem::Unauthorized),
     };
-    let mut response = match result {
-        Ok(response) => response,
-        Err(problem) => problem.into_response()?,
-    };
-    response.headers_mut().set("Cache-Control", "no-store")?;
-    Ok(response)
+    respond_no_store(result)
 }
