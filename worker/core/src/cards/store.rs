@@ -149,8 +149,8 @@ impl CardStore {
             .prepare(
                 "INSERT INTO cards (id, envelope, due_at, course_id)
                  SELECT ?1, ?2, ?3, courses.id FROM notebook_clock CROSS JOIN courses
-                  WHERE singleton = 1 AND generation = ?4 AND courses.id = ?5 AND courses.status = 'active'
-                    AND courses.version = ?6
+                   WHERE singleton = 1 AND generation = ?4 AND courses.id = ?5 AND courses.status = 'active'
+                     AND courses.version = ?6 AND NOT EXISTS (SELECT 1 FROM deleted_card_ids WHERE id = ?1)
                  ON CONFLICT(id) DO NOTHING
                  RETURNING id, due_at, last_reviewed_at, schedule_version",
             )

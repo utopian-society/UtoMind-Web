@@ -1,12 +1,13 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
+  import { SvelteSet } from 'svelte/reactivity';
   import CardLibrary from './CardLibrary.svelte';
   import CourseNotes from './CourseNotes.svelte';
   import TodayReview from './TodayReview.svelte';
   import type { AiSettingsRepository } from './lib/ai-settings';
   import type { CardRepository } from './lib/cards';
   import { downloadCourseMarkdown } from './lib/course-markdown';
-  import { CourseChangedError, type Course, type CourseRepository, type CourseStatus } from './lib/courses';
+  import { CourseChangedError, type Course, type CourseDeletionScope, type CourseRepository, type CourseStatus } from './lib/courses';
   import type { NoteRepository } from './lib/notes';
   import { getWorkspaceChanges } from './lib/workspace-sync';
 
@@ -32,12 +33,23 @@
   let exportingId = $state<string | null>(null);
   let failedExportId = $state<string | null>(null);
   const exportLifetime = new AbortController();
+  type Deletion = { id: string; changed: boolean } & (
+    | { phase: 'loading' | 'missing' | 'loadFailed' }
+    | { phase: 'ready' | 'submitting'; scope: CourseDeletionScope; submitFailed?: boolean }
+  );
+  let deletion = $state.raw<Deletion | null>(null);
+  let deletionDialog: HTMLDialogElement;
   let courseListRequest = 0;
+  const deletedCourses = new SvelteSet<string>();
   const courseById = $derived(new Map(savedCourses.map((course) => [course.id, course])));
   const selected = $derived(selectedId === null ? null : courseById.get(selectedId) ?? lastSelected);
   const courseUnavailable = $derived(selectedId !== null && !courseById.has(selectedId));
   const renameStale = $derived(renameBase !== null && renameBase.version !== courseById.get(renameBase.id)?.version);
   const backLabel = $derived(selected ? '返回筆記列表' : '返回課程總覽');
+
+  function findCourse(id: string) {
+    return deletedCourses.has(id) ? null : courseById.get(id);
+  }
 
   function courseName(id: string) {
     return courseById.get(id)?.name ?? `無法讀取課名 · ${id.slice(0, 8)}`;
@@ -47,7 +59,7 @@
     const request = ++courseListRequest;
     const latest = await courses.list();
     if (request !== courseListRequest) return;
-    savedCourses = latest;
+    savedCourses = latest.filter(({ id }) => !deletedCourses.has(id));
     if (selectedId !== null) lastSelected = courseById.get(selectedId) ?? lastSelected;
   }
 
@@ -124,6 +136,59 @@
     }
   }
 
+  function forgetDeletedCourse(id: string) {
+    ++courseListRequest;
+    deletedCourses.add(id);
+    savedCourses = savedCourses.filter((course) => course.id !== id);
+  }
+
+  async function readDeletionScope(id: string, changed = false) {
+    const reading = { id, changed, phase: 'loading' } as const;
+    deletion = reading;
+    try {
+      const scope = await courses.loadDeletionScope(id);
+      if (deletion !== reading) return;
+      if (scope) {
+        deletion = { id, changed, phase: 'ready', scope };
+      } else {
+        deletion = { id, changed, phase: 'missing' };
+        forgetDeletedCourse(id);
+        if (selectedId === id) showOverview();
+      }
+    } catch {
+      if (deletion === reading) deletion = { id, changed, phase: 'loadFailed' };
+    }
+  }
+
+  function openDeletion(id: string) {
+    failedExportId = null;
+    deletionDialog.showModal();
+    void readDeletionScope(id);
+  }
+
+  function closeDeletion() {
+    if (deletion?.phase === 'submitting') return;
+    deletion = null;
+    deletionDialog.close();
+  }
+
+  async function confirmDeletion() {
+    const confirmation = deletion;
+    if (confirmation?.phase !== 'ready' || exportingId !== null) return;
+    const { id, scope } = confirmation;
+    deletion = { ...confirmation, phase: 'submitting', submitFailed: false };
+    try {
+      await courses.remove(scope);
+      deletion = null;
+      deletionDialog?.close();
+      forgetDeletedCourse(id);
+      if (selectedId === id) showOverview();
+    } catch (error) {
+      if (error instanceof CourseChangedError) await readDeletionScope(id, true);
+      else deletion = { ...confirmation, submitFailed: true };
+    }
+  }
+
   async function saveName(event: SubmitEvent) {
     event.preventDefault();
     const name = nameDraft.trim();
@@ -133,6 +198,7 @@
     saveError = '';
     try {
       const saved = base ? await courses.rename(base, name) : await courses.create(name);
+      if (deletedCourses.has(saved.id)) return;
       ++courseListRequest;
       savedCourses = base
         ? savedCourses.map((course) => course.id === saved.id ? saved : course)
@@ -152,6 +218,12 @@
   onMount(() => {
     void refreshCourses();
     return subscribe((change) => {
+      if (change.kind === 'course' && change.deleted) {
+        forgetDeletedCourse(change.id);
+        if (deletion?.id === change.id && deletion.phase !== 'submitting') {
+          deletion = { id: change.id, changed: false, phase: 'missing' };
+        }
+      }
       if (change.kind === 'course' || change.kind === 'reconcile') void readCourses().catch(() => {});
     });
   });
@@ -210,7 +282,7 @@
 
 {#if selected}
   {#key selected.id}
-    <CourseNotes course={selected} {courseUnavailable} {notes} {cards} {aiSettings} {courseName} refreshCourseNames={readCourses}
+    <CourseNotes course={selected} {courseUnavailable} {notes} {cards} {aiSettings} {courseName} {findCourse} refreshCourseNames={readCourses}
       visible={cardView === null} onoverview={showOverview} ongraduate={(base) => changeCourseStatus(base, 'graduated')}
       busy={saving || loading || renaming}>
       {#snippet actions(opening: boolean)}
@@ -230,6 +302,8 @@
           <button type="button" class="secondary-button" onclick={() => changeSelectedStatus(course)} disabled={opening || saving || loading}>
             {course.status === 'active' ? '標為已畢業' : '恢復學習'}
           </button>
+          <button type="button" class="secondary-button delete-course" onclick={() => openDeletion(course.id)}
+            disabled={opening || saving || loading || exportingId !== null}>刪除課程</button>
         {/if}
       {/snippet}
       {#snippet management()}
@@ -271,6 +345,41 @@
   {/if}
 {/if}
 
+<dialog bind:this={deletionDialog} aria-labelledby="delete-course-heading"
+  oncancel={(event) => { event.preventDefault(); closeDeletion(); }}>
+  <h2 id="delete-course-heading">永久刪除課程</h2>
+  {#if deletion?.phase === 'loading'}
+    <p role="status">讀取最新刪除範圍中…</p>
+  {:else if deletion?.phase === 'missing'}
+    <p role="status">課程已刪除。</p>
+  {:else if deletion?.phase === 'loadFailed'}
+    <p role="alert">無法讀取刪除範圍，請重試。</p>
+  {:else if deletion?.phase === 'ready' || deletion?.phase === 'submitting'}
+    {@const { course, noteCount, cardCount } = deletion.scope}
+    {#if deletion.changed}<p role="alert">刪除範圍已變更，請重新確認。</p>{/if}
+    <p>將永久刪除「<strong>{course.name}</strong>」（{course.status === 'active' ? '學習中' : '已畢業'}），
+      包含 {noteCount} 份 Cornell 筆記和 {cardCount} 張卡片及其複習進度。</p>
+    <p>刪除後無法復原。你可以先匯出 Markdown 留存。</p>
+    {#if failedExportId === deletion.id}<p role="alert">無法匯出完整的課程 Markdown，請重試。</p>{/if}
+    {#if deletion.submitFailed}<p role="alert">無法確認是否已刪除課程，請重試。</p>{/if}
+  {/if}
+  <div class="deletion-actions">
+    <button type="button" class="secondary-button" onclick={closeDeletion} disabled={deletion?.phase === 'submitting'}>取消</button>
+    {#if deletion?.phase === 'loadFailed'}
+      {@const { id, changed } = deletion}
+      <button type="button" class="secondary-button" onclick={() => readDeletionScope(id, changed)}>重新讀取刪除範圍</button>
+    {:else if deletion?.phase === 'ready' || deletion?.phase === 'submitting'}
+      {@const { id, phase } = deletion}
+      <button type="button" class="secondary-button" onclick={() => exportCourse(id)} disabled={phase === 'submitting' || exportingId !== null}>
+        {exportingId === id ? '匯出中…' : '匯出 Markdown'}
+      </button>
+      <button type="button" class="secondary-button delete-course" onclick={confirmDeletion} disabled={phase === 'submitting' || exportingId !== null}>
+        {phase === 'submitting' ? '刪除中…' : '確認永久刪除'}
+      </button>
+    {/if}
+  </div>
+</dialog>
+
 <style>
   .section-actions, .course-form div { display: flex; gap: 0.55rem; }
   .course-form { display: grid; gap: 0.5rem; justify-items: start; margin-block: 1.5rem; }
@@ -302,4 +411,18 @@
   .course-link:hover { border-color: var(--green-ink); }
   .course-link span { color: var(--green-ink); }
   .courses li > span { color: var(--muted); }
+  dialog {
+    width: min(calc(100% - 2rem), 32rem);
+    padding: 1.5rem;
+    border: 1px solid var(--edge);
+    border-radius: 0.85rem;
+    background: var(--paper);
+    color: var(--ink);
+    overflow-wrap: anywhere;
+  }
+  dialog::backdrop { background: #392f2a66; }
+  dialog h2 { margin: 0; }
+  .deletion-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0.55rem; }
+  .delete-course { color: var(--coral-ink); background: var(--coral-soft); }
+  .delete-course:hover { border-color: var(--coral-ink); }
 </style>

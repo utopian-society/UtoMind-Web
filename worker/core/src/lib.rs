@@ -26,6 +26,9 @@ pub enum WorkspaceChange {
         id: String,
         version: u64,
     },
+    CourseDeleted {
+        id: String,
+    },
     Note {
         id: String,
         course_id: String,

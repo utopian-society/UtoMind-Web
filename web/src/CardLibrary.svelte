@@ -122,6 +122,7 @@
   onMount(() => {
     void refresh();
     return subscribe((change) => {
+      if (change.kind === 'course' && change.deleted) saved = saved.filter(({ card }) => card.courseId !== change.id);
       if (change.kind === 'reconcile' || change.kind === 'cards' || change.kind === 'note'
         || (change.kind === 'course' && (courseId === undefined || change.id === courseId))) void refresh(true);
     });

@@ -22,7 +22,8 @@ test('升級舊 D1 後遷移可重試，兩台裝置共用一門未分類課程�
       const sql = await readFile(new URL(name, migrations), 'utf8');
       await DB.batch(unstable_splitSqlQuery(sql).map((statement) => DB.prepare(statement)));
     }
-    for (const name of (await readdir(migrations)).sort().filter((name) => /^000[1-6]_/.test(name))) {
+    const migrationNames = (await readdir(migrations)).sort();
+    for (const name of migrationNames.filter((name) => /^000[1-6]_/.test(name))) {
       await applyMigration(name);
     }
 
@@ -54,7 +55,9 @@ test('升級舊 D1 後遷移可重試，兩台裝置共用一門未分類課程�
         fsrs_stability, fsrs_difficulty, fsrs_stability_fast, content_version) VALUES (?, ?, ?, ?, 3, 5.5, 4.2, 0.7, 2)`)
         .bind(cardId, JSON.stringify(originalCard), dueAt, lastReviewedAt),
     ]);
-    await applyMigration('0007_courses.sql');
+    for (const name of migrationNames.filter((name) => !/^000[1-6]_/.test(name))) {
+      await applyMigration(name);
+    }
     await DB.prepare(`CREATE TRIGGER reject_legacy_assignment AFTER UPDATE OF course_id ON cards
       BEGIN SELECT RAISE(ABORT, 'fixture rejects assignment'); END`).run();
 

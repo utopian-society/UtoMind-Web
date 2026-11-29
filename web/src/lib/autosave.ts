@@ -48,7 +48,8 @@ export function createNoteAutosave(
       (saved) => {
         inFlight = undefined;
         version = saved.version;
-        publish(queued ? 'pending' : 'idle');
+        if (!queued) publish('idle');
+        else publish(conflicted ? 'error' : 'pending');
         schedule();
         return true;
       },

@@ -4,6 +4,7 @@ import { mkdtempSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { parseEnv } from 'node:util';
 import { expect, test, type Page, type Request, type Route } from '@playwright/test';
+import { exerciseCourseDeletionSync } from './course-deletion-sync';
 import { exportMarkdown } from './course-support';
 import { exerciseNoteSync, exercisePanelSync, monitorSync, observeSocketClosure, syncPath } from './owner-sync';
 
@@ -223,6 +224,8 @@ test('正式 App 只初始化一位擁有者，獨立裝置登入、解鎖並同
     const { markdown } = await exportMarkdown(fresh);
     expect(markdown).toContain(`# ${course}\n`);
     expect(markdown).toContain(`### ${title}\n`);
+    const deletionPrivate = await test.step('永久刪除只在提交後通知，仍可取回裝置上的草稿',
+      () => exerciseCourseDeletionSync(owner, fresh, course, sync, edgeD1));
 
     const [freshCookie] = await freshContext.cookies(edgeOrigin);
     const [ownerCookie] = await owner.context().cookies(edgeOrigin);
@@ -289,7 +292,7 @@ test('正式 App 只初始化一位擁有者，獨立裝置登入、解鎖並同
     const keyVariants = [root, wrappingKey, dataKey].flatMap((bytes) => [
       bytes.toString('base64'), bytes.toString('base64url'), bytes.toString('hex'), JSON.stringify([...bytes]),
     ]);
-    const privateText = [...phrases, wrongPhrase, title, course, ...notePrivate, ...panelPrivate, ...keyVariants];
+    const privateText = [...phrases, wrongPhrase, title, course, ...notePrivate, ...panelPrivate, ...deletionPrivate, ...keyVariants];
     const emptyUnlockStorage = { keys: [], hasPlaintext: false };
 
     await test.step('只有主動信任的設定檔能重開並讀取筆記', async () => {
@@ -400,7 +403,9 @@ test('正式 App 只初始化一位擁有者，獨立裝置登入、解鎖並同
 
     const network = Buffer.concat(await Promise.all(traces));
     const privateContent = [...privateText, root, wrappingKey, dataKey];
-    const dump = edgeD1('SELECT * FROM owner_auth; SELECT * FROM owner_sessions; SELECT * FROM courses; SELECT * FROM notes; SELECT * FROM cards; SELECT * FROM ai_settings');
+    const dump = edgeD1(`SELECT * FROM owner_auth; SELECT * FROM owner_sessions; SELECT * FROM courses;
+      SELECT * FROM notes; SELECT * FROM cards; SELECT * FROM ai_settings;
+      SELECT * FROM deleted_course_ids; SELECT * FROM deleted_note_ids; SELECT * FROM deleted_card_ids`);
     const logs = readFileSync(process.env.UTOMIND_EDGE_LOG!);
     const socketFrames = Buffer.from(sync.messages.join('\n'));
     const browserLog = Buffer.from(browserDiagnostics.join('\n'));

@@ -102,6 +102,13 @@
     autosave.blockStaleDraft();
   }
 
+  function markMissing() {
+    missing = true;
+    latest = null;
+    invalidated = true;
+    if (status.phase !== 'idle') holdDraft();
+  }
+
   function useSaved(note: SavedNote) {
     base = note;
     document = note.document;
@@ -115,7 +122,7 @@
   }
 
   async function readLatest() {
-    if (status.version === null && !saveConflict) return;
+    if (currentCourse === null || (status.version === null && !saveConflict)) return;
     let loaded: SavedNote | null;
     try {
       loaded = await notes.load(base.id);
@@ -123,18 +130,14 @@
       if (!(error instanceof NotesRequestError && error.status === 404)) return;
       loaded = null;
     }
-    if (disposed) return;
+    if (disposed || currentCourse === null) return;
     if (status.phase === 'saving') {
       reconcilePending = true;
       return;
     }
     if (!loaded) {
       // A never-saved draft may have a stale course without a saved note to show.
-      if (status.version === null) return;
-      missing = true;
-      latest = null;
-      invalidated = true;
-      if (status.phase !== 'idle') holdDraft();
+      if (status.version !== null) markMissing();
       return;
     }
     if (loaded.version < (status.version ?? 0) || loaded.courseVersion < base.courseVersion) return;
@@ -173,15 +176,18 @@
     };
   });
 
-  // An unsaved note has no D1 record to reconcile; use the refreshed course instead.
   $effect(() => {
+    if (currentCourse === null) {
+      untrack(markMissing);
+      return;
+    }
+    // An unsaved note has no D1 record to reconcile; use the refreshed course instead.
     if (status.version !== null || status.phase === 'saving' || currentCourse === undefined) return;
-    if (currentCourse?.version === base.courseVersion) return;
+    if (currentCourse.version === base.courseVersion) return;
     const course = currentCourse;
     untrack(() => {
-      missing = course === null;
       if (status.phase !== 'idle') holdDraft();
-      else if (course) base = { ...base, courseVersion: course.version, courseStatus: course.status };
+      else base = { ...base, courseVersion: course.version, courseStatus: course.status };
     });
   });
 

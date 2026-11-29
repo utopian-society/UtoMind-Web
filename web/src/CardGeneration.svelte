@@ -86,7 +86,7 @@
   }
 
   function switchMode(next: 'manual' | 'api') {
-    if (mode === next || busy || courseStale) return;
+    if (mode === next || busy || courseStale || unavailable) return;
     mode = next;
     showSettings = false;
     clearSource();
@@ -126,7 +126,7 @@
 
   async function preview(current: CardSource, text: string) {
     const drafts = await evaluateCardReply(notes, current, text);
-    if (lifetime.signal.aborted) return;
+    if (lifetime.signal.aborted || cannotUseSource) return;
     if (rewrite) {
       replacement = drafts[0] ?? null;
       if (!replacement) notice = '回覆未提出改寫建議。';
@@ -157,7 +157,7 @@
     error = '';
     try {
       const current = await readCompleteSource();
-      if (!current || lifetime.signal.aborted) return;
+      if (!current || lifetime.signal.aborted || unavailable) return;
       source = current;
       notice = rewrite ? '正在向所選 AI 服務請求改寫建議…' : '正在向所選 AI 服務請求候選卡片…';
       const text = await aiSettings.complete(settings, formatCardPrompt(current), lifetime.signal);
@@ -261,8 +261,8 @@
   {#if unavailable || sourceCourseChanged}<p>筆記、卡片或課程已變更。這次的草稿仍可查看，無法依舊版本提交。</p>{/if}
   {#if aiSettings}
     <div class="modes" role="group" aria-label={rewrite ? '改寫方式' : '產卡方式'}>
-      <button type="button" class="secondary-button" aria-pressed={!apiMode} onclick={() => switchMode('manual')} disabled={busy || courseStale}>手動模式</button>
-      <button type="button" class="secondary-button" aria-pressed={apiMode} onclick={() => switchMode('api')} disabled={busy || courseStale || relayEnabled !== true}>API 模式</button>
+      <button type="button" class="secondary-button" aria-pressed={!apiMode} onclick={() => switchMode('manual')} disabled={busy || courseStale || unavailable}>手動模式</button>
+      <button type="button" class="secondary-button" aria-pressed={apiMode} onclick={() => switchMode('api')} disabled={busy || courseStale || unavailable || relayEnabled !== true}>API 模式</button>
       {#if !apiMode}
         <button type="button" class="secondary-button" onclick={() => showSettings = !showSettings} aria-expanded={showSettings} disabled={busy}>AI 連線設定</button>
       {/if}
