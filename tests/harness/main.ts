@@ -1,5 +1,6 @@
 import { mount } from 'svelte';
 import App from '../../web/src/App.svelte';
+import { createAiSettingsRepository } from '../../web/src/lib/ai-settings';
 import { createCardRepository } from '../../web/src/lib/cards';
 import { importContentKeys } from '../../web/src/lib/content-crypto';
 import { createNoteRepository } from '../../web/src/lib/notes';
@@ -26,7 +27,8 @@ if (location.protocol === 'http:' && ['127.0.0.1', 'localhost'].includes(locatio
   };
   const notes = createNoteRepository(keys, request);
   const cards = createCardRepository(keys.dataKey, request);
-  mount(App, { target, props: { notes, cards } });
+  const aiSettings = createAiSettingsRepository(keys.dataKey, request);
+  mount(App, { target, props: { notes, cards, aiSettings } });
 } else {
   mount(App, { target });
 }

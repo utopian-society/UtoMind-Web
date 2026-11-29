@@ -3,12 +3,18 @@
   import CardGeneration from './CardGeneration.svelte';
   import CardLibrary from './CardLibrary.svelte';
   import NoteEditor from './NoteEditor.svelte';
+  import type { AiSettingsRepository } from './lib/ai-settings';
   import type { CardRepository } from './lib/cards';
   import { newCornellNote, type CornellNote } from './lib/cornell';
   import { canSearchNotes } from './lib/note-search';
   import type { NoteRepository, NoteVersion } from './lib/notes';
 
-  let { notes, cards, onhome }: { notes: NoteRepository; cards?: CardRepository; onhome: () => void } = $props();
+  let { notes, cards, aiSettings, onhome }: {
+    notes: NoteRepository;
+    cards?: CardRepository;
+    aiSettings?: AiSettingsRepository;
+    onhome: () => void;
+  } = $props();
   let savedNotes = $state.raw<NoteVersion[]>([]);
   let loadingList = $state(true);
   let openingId = $state<string | null>(null);
@@ -75,7 +81,7 @@
 {#if active}
   <NoteEditor initial={active} save={notes.save} onclose={closeNote}>
     {#snippet cardGeneration(id: string)}
-      {#if cards}<CardGeneration {notes} {cards} noteId={id} />{/if}
+      {#if cards}<CardGeneration {notes} {cards} {aiSettings} noteId={id} />{/if}
     {/snippet}
   </NoteEditor>
 {:else if inCardLibrary && cards}
