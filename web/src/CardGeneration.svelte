@@ -183,8 +183,6 @@
   async function evaluate() {
     if (!source || busy || cannotUseSource) return;
     busy = true;
-    candidates = [];
-    replacement = null;
     notice = '';
     error = '';
     try {
