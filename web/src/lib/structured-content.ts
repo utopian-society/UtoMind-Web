@@ -10,6 +10,31 @@ export type ContentBlockType = ContentBlock['type'];
 // IDs are unique within a field, so a note's row and field identify the scope of a selection.
 export type StructuredContent = readonly ContentBlock[];
 
+type ContentPart = Readonly<{ id: string; type: 'text' | 'formula'; source: string }>;
+export type ContentSelection = Readonly<{ id: string; type: 'formula'; source: string }>
+  | Readonly<{ id: string; type: 'text'; source: string; start: number; end: number }>;
+
+// Textarea selection offsets count UTF-16 code units after line-ending normalization.
+export function textareaText(text: string): string {
+  return text.replace(/\r\n?/g, '\n');
+}
+
+export function selectedContent(selection: ContentSelection): string {
+  return selection.type === 'formula' ? selection.source : selection.source.slice(selection.start, selection.end);
+}
+
+export function contentParts(content: StructuredContent): ContentPart[] {
+  const textPart = ({ id, text }: ContentText): ContentPart => ({ id, type: 'text', source: text });
+  return content.flatMap((block): ContentPart[] => {
+    switch (block.type) {
+      case 'paragraph': return [textPart(block)];
+      case 'formula': return [{ id: block.id, type: 'formula', source: block.latex }];
+      case 'list': return block.items.map(textPart);
+      case 'table': return block.rows.flatMap((row) => row.map(textPart));
+    }
+  });
+}
+
 export function newContentText(): ContentText {
   return { id: crypto.randomUUID(), text: '' };
 }
@@ -28,8 +53,12 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+export function isContentId(value: unknown): value is string {
+  return typeof value === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(value);
+}
+
 function readId(value: unknown, ids: Set<string>): string {
-  if (typeof value !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(value) || ids.has(value)) {
+  if (!isContentId(value) || ids.has(value)) {
     throw new Error('Invalid structured content ID');
   }
   ids.add(value);

@@ -2,16 +2,34 @@
   import { tick } from 'svelte';
   import FormulaPreview from './FormulaPreview.svelte';
   import {
-    newContentBlock, newContentText, type ContentBlock, type ContentList, type ContentTable, type StructuredContent,
+    newContentBlock, newContentText, selectedContent, type ContentBlock, type ContentList, type ContentSelection,
+    type ContentTable, type StructuredContent,
   } from './lib/structured-content';
 
-  let { label, content, onedit, onactivate }: {
+  let { label, content, onedit, onactivate, onmark }: {
     label: string;
     content: StructuredContent;
     onedit?: (next: StructuredContent) => void;
     onactivate?: (blockId: string) => void;
+    onmark?: (selection: ContentSelection) => void;
   } = $props();
   let field: HTMLDivElement;
+  let selectionInput: HTMLTextAreaElement | undefined;
+  let selectionError = $state('');
+
+  function markText() {
+    const id = selectionInput?.dataset.contentTextId;
+    if (selectionInput && id && field.contains(selectionInput)) {
+      const { value: source, selectionStart: start, selectionEnd: end } = selectionInput;
+      const selection: ContentSelection = { id, type: 'text', source, start, end };
+      if (selectedContent(selection).trim()) {
+        selectionError = '';
+        onmark?.(selection);
+        return;
+      }
+    }
+    selectionError = '請先在單一段落、清單項目或表格儲存格內選取字詞。';
+  }
 
   function replaceBlock(next: ContentBlock) {
     onedit?.(content.map((block) => block.id === next.id ? next : block));
@@ -64,6 +82,11 @@
     data-content-text-id={textId}
     aria-label={name}
     {value}
+    onfocus={(event) => {
+      if (!onmark) return;
+      selectionInput = textId ? event.currentTarget : undefined;
+      selectionError = '';
+    }}
     oninput={(event) => oninput(event.currentTarget.value)}
   ></textarea>
 {/snippet}
@@ -83,6 +106,17 @@
           {@render textEditor(`${label} · LaTeX ${index + 1}`, block.latex, (latex) => replaceBlock({ ...block, latex }))}
         {/if}
         <FormulaPreview latex={block.latex} />
+        {#if onmark}
+          <button
+            type="button"
+            class="edit-control add-item"
+            disabled={!block.latex.trim()}
+            onclick={() => {
+              selectionError = '';
+              onmark?.({ id: block.id, type: 'formula', source: block.latex });
+            }}
+          >標記整個公式</button>
+        {/if}
       {:else if block.type === 'list'}
         <ul aria-label={`${label} · 清單 ${index + 1}`}>
           {#each block.items as item, itemIndex (item.id)}
@@ -159,6 +193,10 @@
       {/if}
     </div>
   {/each}
+  {#if onmark}
+    <button type="button" class="edit-control add-item" onclick={markText}>標記所選字詞</button>
+    <div aria-live="polite">{selectionError}</div>
+  {/if}
 </div>
 
 <style>

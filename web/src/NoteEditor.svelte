@@ -2,8 +2,10 @@
   import { onDestroy, tick, untrack } from 'svelte';
   import ContentField from './ContentField.svelte';
   import ContentToolbar from './ContentToolbar.svelte';
+  import RecallReview from './RecallReview.svelte';
   import { createNoteAutosave, type SaveStatus } from './lib/autosave';
-  import { newCornellRow, type CornellNote } from './lib/cornell';
+  import { newCornellRow, type CornellNote, type CornellRow } from './lib/cornell';
+  import { confirmCornellNote, reviewCornellNote, reviseCornellNote } from './lib/cornell-review';
   import type { NoteRepository } from './lib/notes';
   import { newContentBlock, type ContentBlockType, type StructuredContent } from './lib/structured-content';
 
@@ -17,6 +19,9 @@
   let document = $state.raw(startingPoint.document);
   let status = $state<SaveStatus>({ phase: 'idle', version: startingPoint.version });
   let leaving = $state(false);
+  let confirming = $state(false);
+  let wasCompleted = $state(startingPoint.document.confirmation !== null);
+  const review = $derived(reviewCornellNote(document));
 
   type ContentFieldAddress = { rowId: string; field: 'cue' | 'recall' } | { field: 'summary' };
   const fieldLabels = { cue: '提示題', recall: '回想作答', summary: '全篇小結' };
@@ -46,8 +51,23 @@
   });
 
   function edit(next: CornellNote) {
-    document = next;
-    autosave.edit(next);
+    document = reviseCornellNote(document, next);
+    autosave.edit(document);
+  }
+
+  async function confirm() {
+    const snapshot = document;
+    confirming = true;
+    try {
+      const completed = await confirmCornellNote(snapshot);
+      if (!completed || document !== snapshot) return;
+      wasCompleted = true;
+      document = completed;
+      autosave.edit(completed);
+      await autosave.flush();
+    } finally {
+      confirming = false;
+    }
   }
 
   function editField(address: ContentFieldAddress, content: StructuredContent) {
@@ -57,6 +77,10 @@
       const rows = document.rows.map((row) => row.id === address.rowId ? { ...row, [address.field]: content } : row);
       edit({ ...document, rows });
     }
+  }
+
+  function editRow(next: CornellRow) {
+    edit({ ...document, rows: document.rows.map((row) => row.id === next.id ? next : row) });
   }
 
   async function insertBlock(type: ContentBlockType) {
@@ -82,7 +106,7 @@
   }
 </script>
 
-<button type="button" class="back-link" onclick={close} disabled={leaving}>← 返回筆記列表</button>
+<button type="button" class="back-link" onclick={close} disabled={leaving || confirming}>← 返回筆記列表</button>
 <header class="section-header">
   <div>
     <p class="eyebrow">知識學習</p>
@@ -116,12 +140,25 @@
 
 <div class="editor" bind:this={editor}>
   <ContentToolbar target={targetLabel} oninsert={insertBlock} />
+  <ol class="learning-guide" aria-label="筆記引導">
+    <li><strong>寫提示題</strong> 想一個值得回想的問題。</li>
+    <li><strong>闔書回想</strong> 闔上教材，用自己的話作答。</li>
+    <li><strong>核對</strong> 對照 App 外的教材，記下錯漏。</li>
+    <li><strong>寫小結</strong> 整理這篇筆記的重點。</li>
+  </ol>
   {#each document.rows as row, index (row.id)}
     <fieldset class="note-row" data-note-row-id={row.id}>
       <legend>筆記列 {index + 1}</legend>
       <div class="columns">
         {@render noteField({ rowId: row.id, field: 'cue' }, row.cue)}
-        {@render noteField({ rowId: row.id, field: 'recall' }, row.recall)}
+        <div data-note-field="recall">
+          <RecallReview
+            {row}
+            unresolved={review.rows[index].unresolved}
+            onedit={editRow}
+            onactivate={(blockId) => target = { rowId: row.id, field: 'recall', blockId }}
+          />
+        </div>
       </div>
     </fieldset>
   {/each}
@@ -131,6 +168,33 @@
     onclick={() => edit({ ...document, rows: [...document.rows, newCornellRow()] })}
   >新增筆記列</button>
   {@render noteField({ field: 'summary' }, document.summary)}
+  <section class="completion" aria-label="完成筆記">
+    <h2>完成筆記</h2>
+    <p class="completion-state" aria-live="polite">
+      {#if document.confirmation === null}未完成
+      {:else if status.phase === 'idle'}已完成
+      {:else if status.phase === 'error'}完成確認尚未儲存
+      {:else}已確認，等待儲存…{/if}
+    </p>
+    {#if document.confirmation === null}
+      {#if wasCompleted}<p>出題內容已變更，請重新核對並確認完成。</p>{/if}
+      {#if !review.ready}
+        <ul>
+          {#if !review.hasCompleteRow}<li>至少填寫一個完整的筆記列。</li>{/if}
+          {#each review.rows as row, index (row.id)}
+            {#if !row.blank && !row.hasCue}<li>筆記列 {index + 1} 缺少提示題。</li>{/if}
+            {#if !row.blank && !row.hasRecall}<li>筆記列 {index + 1} 缺少回想作答。</li>{/if}
+            {#if row.unfilled}<li>請填寫筆記列 {index + 1} 的勘誤。</li>{/if}
+            {#if row.unresolved.size > 0}<li>請重新選取或移除筆記列 {index + 1} 失效的勘誤。</li>{/if}
+          {/each}
+          {#if !review.hasSummary}<li>請寫下全篇小結。</li>{/if}
+        </ul>
+      {:else if !wasCompleted}
+        <p>核對後即可確認完成。若無錯漏，無須寫勘誤。</p>
+      {/if}
+      <button type="button" class="primary-button" onclick={confirm} disabled={!review.ready || confirming || leaving}>確認完成</button>
+    {/if}
+  </section>
 </div>
 
 <style>
@@ -152,7 +216,23 @@
 
   legend { padding-inline: 0.55rem; color: var(--muted); font-size: 0.9rem; }
   .columns { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 7fr); gap: 1rem; }
+  .learning-guide {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 1rem;
+    margin: 0;
+    padding: 0.8rem 1.2rem 0.8rem 2.4rem;
+    color: var(--muted);
+    background: var(--coral-soft);
+    border-radius: 0.75rem;
+    font-size: 0.9rem;
+  }
+  .learning-guide strong { display: block; color: var(--ink); }
   [data-note-field='cue'] { --content-input-background: #fff5f0; }
   [data-note-field='summary'] { --content-input-background: #f3f8ed; }
   .add-row { justify-self: start; }
+  .completion { padding: 1rem; border: 1px solid var(--edge); border-radius: 0.85rem; background: var(--paper); }
+  .completion h2, .completion p { margin: 0 0 0.6rem; }
+  .completion-state { color: var(--green-ink); font-weight: 650; }
+  .completion button:disabled { opacity: 0.55; }
 </style>

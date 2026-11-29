@@ -17,6 +17,8 @@ npm run dev:fixture
 
 在欄位中放置游標，再用置頂工具列新增段落、LaTeX、清單或表格。工具列會顯示插入的欄位。公式可一邊編輯一邊預覽，清單可調整項目，表格可調整列與欄。
 
+核對時，在一個段落、清單項目或表格儲存格內選字後點「標記所選字詞」，公式則點「標記整個公式」。原作答與更正並存；遺漏的內容可直接用「新增補漏」記在該筆記列。寫完小結並核對後點「確認完成」。若原文已無法對應，請重新選取或移除該則勘誤，再確認完成。
+
 `npm run dev` 在 [127.0.0.1:8788](http://127.0.0.1:8788) 執行正式入口。正式身分驗證接上前，知識學習維持鎖定，筆記 API 回傳 `401`。兩個啟動指令都會套用本機 migrations。
 
 ## 驗證
@@ -35,7 +37,8 @@ npm test
 
 | 路徑 | 介面 |
 | --- | --- |
-| [`web/src/lib/cornell.ts`](web/src/lib/cornell.ts)、[`web/src/NoteEditor.svelte`](web/src/NoteEditor.svelte) | `schemaVersion: 2` 的提示題、回想作答與全篇小結共用 `StructuredContent`。`readCornellNote` 開啟第 1 版筆記時，把各欄位的純文字保留在一個段落，筆記列 ID 不變；下次儲存才寫入新版格式。 |
+| [`web/src/lib/cornell.ts`](web/src/lib/cornell.ts)、[`web/src/NoteEditor.svelte`](web/src/NoteEditor.svelte) | `schemaVersion: 3` 在密文內保存每列勘誤和完成確認。第 1、2 版仍可讀取，保留筆記列與既有區塊 ID，預設為未完成；第 1 版的純文字保留在各欄位的單一段落。下次儲存才寫入新版格式。 |
+| [`web/src/lib/cornell-review.ts`](web/src/lib/cornell-review.ts) | `getQuestionSource(await notes.load(id))` 取用目前已完成的已存版本，回傳 `{ noteId, version, rows, summary }`；列包含可引用的 `id`、提示題 `cue`、更正後的 `recall` 和 `supplements`，小結可獨立引用。未完成時回傳 `null`。`getNoteSearchFields(document)` 取出可獨立比對的提示題、原作答、勘誤文字與小結。 |
 | [`web/src/lib/structured-content.ts`](web/src/lib/structured-content.ts)、[`web/src/ContentField.svelte`](web/src/ContentField.svelte)、[`web/src/ContentToolbar.svelte`](web/src/ContentToolbar.svelte) | 共用格式支援段落、LaTeX 公式、清單與表格；`readStructuredContent` 驗證資料。`ContentField` 提供 `onedit` 時可編輯，省略時唯讀渲染。 |
 | [`web/src/lib/content-crypto.ts`](web/src/lib/content-crypto.ts)、[`web/src/lib/notes.ts`](web/src/lib/notes.ts) | `createNoteRepository` 接收已解鎖的 `CryptoKey`，提供 `list`、`load` 與 `save`。`App` 透過 `notes` prop 取得此介面。瀏覽器在加密儲存前及解密後驗證筆記結構；AES-GCM 的附加驗證資料綁定內容類別和筆記 ID。 |
 | [`web/src/lib/autosave.ts`](web/src/lib/autosave.ts) | 停止輸入後自動寫入，每份開啟的筆記同時只有一筆儲存請求；成功才更新已存版本，失敗保留未儲存草稿。 |

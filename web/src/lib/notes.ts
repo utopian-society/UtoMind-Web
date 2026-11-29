@@ -1,5 +1,6 @@
 import { decryptJson, encryptJson } from './content-crypto';
 import { isUuidV4, readCornellNote, type CornellNote } from './cornell';
+import { verifyCornellConfirmation } from './cornell-review';
 
 export type NoteVersion = Readonly<{ id: string; version: number }>;
 export type SavedNote = NoteVersion & Readonly<{ document: CornellNote }>;
@@ -66,12 +67,14 @@ export function createNoteRepository(
       const version = readVersion(result);
       if (version.id !== id) throw new Error('Note response does not match');
       const decoded = await decryptJson(dataKey, `cornell-note:${id}`, result.envelope);
-      return { ...version, document: readCornellNote(decoded) };
+      const document = await verifyCornellConfirmation(readCornellNote(decoded));
+      return { ...version, document };
     },
 
     async save(id, document) {
       const path = notePath(id);
-      const envelope = await encryptJson(dataKey, `cornell-note:${id}`, readCornellNote(document));
+      const validated = await verifyCornellConfirmation(readCornellNote(document));
+      const envelope = await encryptJson(dataKey, `cornell-note:${id}`, validated);
       const version = readVersion(await readJson(path, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },

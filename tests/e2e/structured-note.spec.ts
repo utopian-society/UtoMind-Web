@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { expect, test } from '@playwright/test';
 import { decryptJson, encryptJson } from '../../web/src/lib/content-crypto';
 import { newCornellNote } from '../../web/src/lib/cornell';
+import { getQuestionSource } from '../../web/src/lib/cornell-review';
 import { createNoteRepository } from '../../web/src/lib/notes';
 import type { StructuredContent } from '../../web/src/lib/structured-content';
 import fixture from '../harness/fixture.json' with { type: 'json' };
@@ -49,6 +50,29 @@ test('解密後拒絕未定義的內容區塊類型', async ({ baseURL, request 
   expect((await request.put(`/api/notes/${id}`, { headers: ownerHeaders, data: envelope })).ok()).toBe(true);
 
   await expect(notes.load(id)).rejects.toThrow('Invalid structured content block');
+});
+
+test('第 2 版筆記保留結構與 ID，在新版讀取時仍須確認完成', async ({ baseURL, request }) => {
+  const key = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+  const notes = createNoteRepository(key, (path, init) => fetch(new URL(path, baseURL), {
+    ...init,
+    headers: { ...init.headers, ...ownerHeaders },
+  }));
+  const id = randomUUID();
+  const legacyRow = {
+    id: randomUUID(),
+    cue: [{ id: 'cue-block', type: 'paragraph', text: '二的平方是多少？' }],
+    recall: [{ id: 'recall-formula', type: 'formula', latex: '2^2=4' }],
+  };
+  const legacy = { schemaVersion: 2, rows: [legacyRow], summary: [{ id: 'summary-block', type: 'paragraph', text: '平方' }] };
+  const envelope = await encryptJson(key, `cornell-note:${id}`, legacy);
+  expect((await request.put(`/api/notes/${id}`, { headers: ownerHeaders, data: envelope })).ok()).toBe(true);
+
+  const saved = await notes.load(id);
+  expect(saved.document).toEqual({
+    schemaVersion: 3, confirmation: null, rows: [{ ...legacyRow, corrections: [] }], summary: legacy.summary,
+  });
+  expect(await getQuestionSource(saved)).toBeNull();
 });
 
 test('舊筆記保留筆記列與回想作答，可接著新增一個段落', async ({ page, request }) => {
@@ -99,7 +123,7 @@ test('舊筆記保留筆記列與回想作答，可接著新增一個段落', as
   const saved = await (await request.get(path, { headers: ownerHeaders })).json();
   expect(saved.version).toBeGreaterThan(1);
   expect(await decryptJson(key, scope, saved.envelope)).toMatchObject({
-    schemaVersion: 2,
+    schemaVersion: 3,
     rows: [{
       id: rowId,
       cue: [{ type: 'paragraph', text: cue }],
