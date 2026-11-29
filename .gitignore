@@ -1,0 +1,8 @@
+/node_modules/
+/.artifacts/
+/target/
+/worker/build/
+/tests/harness/worker/build/
+.wrangler/
+.dev.vars*
+.env*
