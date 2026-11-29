@@ -4,16 +4,21 @@
 
 ## 本機操作
 
-需要 Node.js 24、Rust（含 `wasm32-unknown-unknown` target）及 `worker-build`。Wrangler 隨 npm 相依套件安裝。
+需要 Node.js 24、Rust（含 `wasm32-unknown-unknown` target）、`worker-build` 和 `wasm-bindgen` 0.2.130。Wrangler 隨 npm 相依套件安裝。
 
 ```sh
 npm ci
 rustup target add wasm32-unknown-unknown
 cargo install worker-build --version 0.8.7 --locked
-npm run dev:fixture
+cargo install wasm-bindgen-cli --version 0.2.130 --locked
+npm run dev
 ```
 
-開啟 [127.0.0.1:8787](http://127.0.0.1:8787)，選「知識學習」。輸入課名並按「建立課程」，打開該課後選「建立 Cornell 筆記」。輸入筆記標題；若另填顯示名稱，列表優先顯示該名稱。看到「已儲存 · 版本 N」後可回列表重開，或重新整理同一分頁後從首頁進入。測試入口只供本機合成資料使用；資料金鑰由分頁產生，以 `sessionStorage` 保留至分頁關閉。正式入口與測試入口使用各自的建置產物及本機 D1。
+`npm run build` 和 `npm run check` 會在 `web/src/generated/owner-kdf/` 產生瀏覽器用的 WASM、JavaScript 與 TypeScript 宣告。`WASM_BINDGEN_BIN` 可指定同版執行檔的路徑。
+
+本機正式入口在 [127.0.0.1:8788](http://127.0.0.1:8788)。第一次啟動前，可在本機 `.dev.vars` 加入 `OWNER_BOOTSTRAP_SECRET`，值用 `openssl rand -hex 32` 產生。開啟「知識學習」，輸入該初始化憑證及一個長且獨立的主密語，按「初始化擁有者」。之後一般登入只需輸入同一個主密語，新瀏覽器也可用它登入並解鎖。
+
+輸入課名並按「建立課程」，打開該課後選「建立 Cornell 筆記」。輸入筆記標題；若另填顯示名稱，列表優先顯示該名稱。看到「已儲存 · 版本 N」後可回列表重開。
 
 先寫提示題並按「確認提示題」，進入整本雙欄筆記：左欄看提示題，右欄作答。按「確認作答」後核對，按「確認核對」才寫小結。可以點珊瑚粉引導欄上較早的步驟返回修改；每一步未確認也會自動儲存。各列可獨立刪除。
 
@@ -27,7 +32,7 @@ API 模式由 Worker 轉發。首次使用或更換基底網址時，須先同�
 
 正式的 `AI_RELAY_ENABLED` 預設為 `false`；只有經授權的 Workers Free 部署通過工單 14 的公網出站驗收後才可設為 `true`。`AI_RELAY_APP_HOSTS` 填入該部署服務本 App 的所有主機名稱（含仍啟用的 `workers.dev` 網址及自訂網域，以逗號分隔，不加通訊協定、路徑或連接埠）；這些名稱不能用作 AI 目的地。保持 `global_fetch_strictly_public`、關閉預覽網址及會記錄轉發資料的日誌與追蹤。測試入口以受控供應商模擬回應，不代表正式出站通過驗收。
 
-`npm run dev` 在 [127.0.0.1:8788](http://127.0.0.1:8788) 執行正式入口。正式身分驗證接上前，知識學習維持鎖定，筆記 API 回傳 `401`。兩個啟動指令都會套用本機 migrations。
+`npm run dev:fixture` 在 [127.0.0.1:8787](http://127.0.0.1:8787) 提供合成資料的測試入口；資料金鑰由分頁產生，以 `sessionStorage` 保留至分頁關閉。兩個入口都會套用本機 migrations，並使用各自的建置產物與本機 D1。
 
 ## Cloudflare Workers 部署
 
@@ -37,9 +42,20 @@ API 模式由 Worker 轉發。首次使用或更換基底網址時，須先同�
 npm run build:deploy
 npx wrangler d1 migrations apply DB --remote --config .env.production.wrangler.toml
 npx wrangler deploy --config .env.production.wrangler.toml
+npx wrangler secret put OWNER_BOOTSTRAP_SECRET --config .env.production.wrangler.toml
 ```
 
 `build:deploy` 由已提交的程式碼建置瀏覽器、Worker 與對應原始碼封存；部署版的頁尾可下載該版本的 AGPL 原始碼。
+
+在最後一個指令輸入以 `openssl rand -hex 32` 獨立產生的初始化憑證，透過 HTTPS 在正式 App 初始化。每個 D1 只可初始化一位擁有者，成功後可移除 `OWNER_BOOTSTRAP_SECRET`。正式設定前仍需確認本方案符合 Workers Free 上限。
+
+### 主密語與工作階段
+
+- 瀏覽器以 Rust WASM Argon2id（19 MiB、2 次、1 lane）與每個擁有者獨立的 16-byte 公開 salt 衍生根，再以 HKDF-SHA-256 的不同用途分別衍生 32-byte 登入雜湊及 AES-GCM 封套金鑰。封套保護獨立隨機的 32-byte 資料金鑰。
+- 同來源的 `GET /api/auth/session` 在登入前只提供初始化狀態或有版本的公開 KDF 參數；有效登入後才回傳加密封套。`POST /api/auth/login` 以登入雜湊驗證；D1 只保存在初始化時以獨立 salt 再雜湊的驗證值。登入雜湊是可重用的憑證，只經 HTTPS 傳輸（本機 loopback 測試除外）；資料庫外流時弱主密語仍可能被離線猜測。
+- 登入使用 `HttpOnly`、`Secure`、`SameSite=Strict` 的 cookie，有效期固定 30 天。Worker 查 D1 確認尚未到期或撤銷；`DELETE /api/auth/session` 撤銷目前登入。本機重開時可用同一個主密語解鎖。若遺失主密語且沒有可用的解鎖狀態，伺服器無法復原資料。
+
+瀏覽器的 `getOwnerSession()` 可確認伺服器端登入仍有效；`unlockDataKey()` 可在 `onDataKey` 回呼短暫使用資料金鑰位元組，供信任裝置在本機封裝。回呼結束後清除位元組，工作區只持有不可匯出的金鑰。
 
 ## 驗證
 
@@ -62,7 +78,7 @@ npm test
 | [`web/src/lib/structured-content.ts`](web/src/lib/structured-content.ts)、[`web/src/ContentField.svelte`](web/src/ContentField.svelte)、[`web/src/ContentToolbar.svelte`](web/src/ContentToolbar.svelte) | 共用格式支援段落、LaTeX 公式、清單與表格；`readStructuredContent` 驗證資料。`ContentField` 提供 `onedit` 時可編輯，省略時唯讀渲染。 |
 | [`web/src/lib/content-crypto.ts`](web/src/lib/content-crypto.ts)、[`web/src/lib/notes.ts`](web/src/lib/notes.ts) | `importContentKeys(bytes)` 從已解鎖的資料金鑰匯入不可匯出的 AES-GCM 金鑰，並以 HKDF 衍生不可匯出的 HMAC 搜尋金鑰。`createNoteRepository(keys, request?)` 提供 `list`、`load`、`save` 與 `search(query)`；列表與搜尋結果的顯示名稱在瀏覽器解密後取得。`App` 透過 `notes` prop 取得此介面。AES-GCM 的附加驗證資料綁定內容類別和筆記 ID。 |
 | [`web/src/lib/autosave.ts`](web/src/lib/autosave.ts) | 停止輸入後自動寫入，每份開啟的筆記同時只有一筆儲存請求；成功才更新已存版本，失敗保留未儲存草稿。 |
-| [`worker/src/auth.rs`](worker/src/auth.rs)、[`worker/core/src/notes/mod.rs`](worker/core/src/notes/mod.rs) | 正式驗證在 Worker 入口完成；筆記 API 先要求經驗證的擁有者，再讀取請求內容或存取 D1。測試入口位於 [`tests/harness/`](tests/harness/)。 |
+| [`worker/core/src/auth.rs`](worker/core/src/auth.rs)、[`worker/core/src/notes/mod.rs`](worker/core/src/notes/mod.rs) | 正式驗證在 Worker 入口完成；筆記 API 先要求經驗證的擁有者，再讀取請求內容或查詢筆記。測試入口位於 [`tests/harness/`](tests/harness/)。 |
 | [`worker/core/src/notes/store.rs`](worker/core/src/notes/store.rs)、[`worker/migrations/`](worker/migrations/) | D1 的 `notes` 在同一次 SQL 寫入更新密文封套、Bloom 索引與版本。`0002` 加入可為 `NULL` 的搜尋索引；舊筆記在下次儲存前一律列為候選，由瀏覽器解密確認。 |
 
 筆記以 `data-note-row-id` 和 `data-note-field` 限定定位範圍，再以 `data-content-block-id` 找到區塊。段落、清單項目、表格儲存格的文字元素有 `data-content-text-id`，公式以 `data-content-formula` 標示整個預覽。編輯文字與調整相鄰項目時，保留仍存在的 ID。
