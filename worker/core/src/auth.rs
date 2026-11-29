@@ -152,7 +152,12 @@ async fn status(request: &Request, env: &Env, now: u64) -> ApiResult<Response> {
     if let Some(session) = session {
         let owner = login_record(&db).await?.ok_or(Problem::Internal)?;
         let envelope = owner.read_envelope()?;
-        return signed_in(owner.into_parameters(), &envelope, session.expires_at);
+        return signed_in(
+            owner.into_parameters(),
+            &envelope,
+            &session.id,
+            session.expires_at,
+        );
     }
     let parameters: Option<KdfParameters> = db
         .prepare(
@@ -359,7 +364,8 @@ impl NewSession {
         envelope: &Envelope,
         status: u16,
     ) -> ApiResult<Response> {
-        let mut response = signed_in(parameters, envelope, self.expires_at)?.with_status(status);
+        let mut response =
+            signed_in(parameters, envelope, &self.id, self.expires_at)?.with_status(status);
         set_session_cookie(
             &mut response,
             &BASE64URL.encode(self.token),
@@ -372,11 +378,12 @@ impl NewSession {
 fn signed_in(
     parameters: KdfParameters,
     envelope: &Envelope,
+    session_id: &str,
     expires_at: u64,
 ) -> ApiResult<Response> {
     Ok(Response::from_json(&json!({
         "state": "signedIn", "parameters": parameters, "envelope": envelope,
-        "expiresAt": expires_at,
+        "sessionId": session_id, "expiresAt": expires_at,
     }))?)
 }
 
