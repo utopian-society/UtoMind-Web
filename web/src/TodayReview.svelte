@@ -43,6 +43,7 @@
     loadFailed = false;
     try {
       const queue = await cards.listDue();
+      if (refreshPending) return;
       const opened = current;
       const latest = queue.cards.find((card) => card.id === opened?.id);
       if (!opened || !latest || latest.courseVersion !== opened.courseVersion
@@ -85,6 +86,7 @@
   onMount(() => {
     void refresh();
     const unsubscribe = subscribe((change) => {
+      if (change.kind === 'course' && change.deleted && current?.courseId === change.id) showCard(null);
       if (change.kind === 'reconcile' || change.kind === 'cards' || change.kind === 'course') void refresh();
     });
     return () => {

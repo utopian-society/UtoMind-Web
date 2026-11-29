@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
+  import { SvelteSet } from 'svelte/reactivity';
   import CardLibrary from './CardLibrary.svelte';
   import CourseNotes from './CourseNotes.svelte';
   import TodayReview from './TodayReview.svelte';
@@ -39,11 +40,16 @@
   let deletion = $state.raw<Deletion | null>(null);
   let deletionDialog: HTMLDialogElement;
   let courseListRequest = 0;
+  const deletedCourses = new SvelteSet<string>();
   const courseById = $derived(new Map(savedCourses.map((course) => [course.id, course])));
   const selected = $derived(selectedId === null ? null : courseById.get(selectedId) ?? lastSelected);
   const courseUnavailable = $derived(selectedId !== null && !courseById.has(selectedId));
   const renameStale = $derived(renameBase !== null && renameBase.version !== courseById.get(renameBase.id)?.version);
   const backLabel = $derived(selected ? '返回筆記列表' : '返回課程總覽');
+
+  function findCourse(id: string) {
+    return deletedCourses.has(id) ? null : courseById.get(id);
+  }
 
   function courseName(id: string) {
     return courseById.get(id)?.name ?? `無法讀取課名 · ${id.slice(0, 8)}`;
@@ -53,7 +59,7 @@
     const request = ++courseListRequest;
     const latest = await courses.list();
     if (request !== courseListRequest) return;
-    savedCourses = latest;
+    savedCourses = latest.filter(({ id }) => !deletedCourses.has(id));
     if (selectedId !== null) lastSelected = courseById.get(selectedId) ?? lastSelected;
   }
 
@@ -132,6 +138,7 @@
 
   function forgetDeletedCourse(id: string) {
     ++courseListRequest;
+    deletedCourses.add(id);
     savedCourses = savedCourses.filter((course) => course.id !== id);
   }
 
@@ -173,7 +180,7 @@
     try {
       await courses.remove(scope);
       deletion = null;
-      deletionDialog.close();
+      deletionDialog?.close();
       forgetDeletedCourse(id);
       if (selectedId === id) showOverview();
     } catch (error) {
@@ -191,6 +198,7 @@
     saveError = '';
     try {
       const saved = base ? await courses.rename(base, name) : await courses.create(name);
+      if (deletedCourses.has(saved.id)) return;
       ++courseListRequest;
       savedCourses = base
         ? savedCourses.map((course) => course.id === saved.id ? saved : course)
@@ -210,6 +218,12 @@
   onMount(() => {
     void refreshCourses();
     return subscribe((change) => {
+      if (change.kind === 'course' && change.deleted) {
+        forgetDeletedCourse(change.id);
+        if (deletion?.id === change.id && deletion.phase !== 'submitting') {
+          deletion = { id: change.id, changed: false, phase: 'missing' };
+        }
+      }
       if (change.kind === 'course' || change.kind === 'reconcile') void readCourses().catch(() => {});
     });
   });
@@ -268,7 +282,7 @@
 
 {#if selected}
   {#key selected.id}
-    <CourseNotes course={selected} {courseUnavailable} {notes} {cards} {aiSettings} {courseName} refreshCourseNames={readCourses}
+    <CourseNotes course={selected} {courseUnavailable} {notes} {cards} {aiSettings} {courseName} {findCourse} refreshCourseNames={readCourses}
       visible={cardView === null} onoverview={showOverview} ongraduate={(base) => changeCourseStatus(base, 'graduated')}
       busy={saving || loading || renaming}>
       {#snippet actions(opening: boolean)}

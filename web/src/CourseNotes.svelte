@@ -10,13 +10,14 @@
   import type { NoteListEntry, NoteRepository, SavedNote } from './lib/notes';
   import { getWorkspaceChanges } from './lib/workspace-sync';
 
-  let { course, courseUnavailable, notes, cards, aiSettings, courseName, refreshCourseNames, visible, onoverview, ongraduate, busy, actions, management }: {
+  let { course, courseUnavailable, notes, cards, aiSettings, courseName, findCourse, refreshCourseNames, visible, onoverview, ongraduate, busy, actions, management }: {
     course: Course;
     courseUnavailable: boolean;
     notes: NoteRepository;
     cards?: CardRepository;
     aiSettings?: AiSettingsRepository;
     courseName: (id: string) => string;
+    findCourse: (id: string) => Course | null | undefined;
     refreshCourseNames: () => Promise<void>;
     visible: boolean;
     onoverview: () => void;
@@ -65,6 +66,7 @@
 
   const subscribe = getWorkspaceChanges();
   onMount(() => subscribe((change) => {
+    if (change.kind === 'course' && change.deleted) savedNotes = savedNotes.filter((note) => note.courseId !== change.id);
     if (!visible || active || courseUnavailable) return;
     const allCourses = submittedQuery?.all === true;
     if (change.kind === 'reconcile'
@@ -113,7 +115,7 @@
 {#if active && visible}
   {@const opened = active}
   <NoteEditor initial={opened} courseLabel={courseName(opened.courseId)} {notes} onclose={closeNote}
-    currentCourse={opened.courseId === course.id ? (courseUnavailable ? null : course) : undefined}
+    currentCourse={opened.courseId === course.id ? (courseUnavailable ? null : course) : findCourse(opened.courseId)}
     ongraduate={(base) => ongraduate({ id: base.courseId, version: base.courseVersion })}>
     {#snippet cardGeneration(id, base, unavailable)}
       {#if cards}<CardGeneration {notes} {cards} {aiSettings}
