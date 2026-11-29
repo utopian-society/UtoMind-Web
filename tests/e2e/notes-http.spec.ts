@@ -35,6 +35,35 @@ test('已驗證的擁有者可儲存並讀取獨立筆記的最新版', async ({
   expect((await list.json()).notes).toContainEqual({ id, version: 2 });
 });
 
+test('整冊快照包含密文及版本守衛，筆記更新和刪除後反映最新狀態', async ({ request }) => {
+  const first = randomUUID();
+  const second = randomUUID();
+  const firstEnvelope = opaqueEnvelope(1);
+  const secondEnvelope = opaqueEnvelope(2);
+  expect((await request.put(`/api/notes/${first}`, { headers: ownerHeaders, data: firstEnvelope })).ok()).toBe(true);
+  expect((await request.put(`/api/notes/${second}`, { headers: ownerHeaders, data: secondEnvelope })).ok()).toBe(true);
+
+  const path = '/api/notes/snapshot';
+  const initial = await request.get(path, { headers: ownerHeaders });
+  expect(initial.status()).toBe(200);
+  expect(initial.headers()['cache-control']).toBe('no-store');
+  const before = await initial.json();
+  expect(before).toEqual({ notebookGeneration: expect.any(Number), notes: expect.arrayContaining([
+    { id: first, version: 1, envelope: firstEnvelope },
+    { id: second, version: 1, envelope: secondEnvelope },
+  ]) });
+
+  const updatedEnvelope = opaqueEnvelope(3);
+  expect((await request.put(`/api/notes/${first}`, { headers: ownerHeaders, data: updatedEnvelope })).ok()).toBe(true);
+  expect((await request.delete(`/api/notes/${second}`, { headers: ownerHeaders, data: { baseVersion: 1 } })).status()).toBe(204);
+  const latest = await request.get(path, { headers: ownerHeaders });
+  expect(latest.status()).toBe(200);
+  const after = await latest.json();
+  expect(after.notebookGeneration).toBeGreaterThanOrEqual(before.notebookGeneration + 2);
+  expect(after.notes).toContainEqual({ id: first, version: 2, envelope: updatedEnvelope });
+  expect(after.notes).not.toContainEqual(expect.objectContaining({ id: second }));
+});
+
 test('沒有有效擁有者身分時不能列出、搜尋、讀取或覆寫已存筆記', async ({ request }) => {
   const id = randomUUID();
   const path = `/api/notes/${id}`;
@@ -44,6 +73,7 @@ test('沒有有效擁有者身分時不能列出、搜尋、讀取或覆寫已�
   const invalidHeaders: Record<string, string>[] = [{}, { Authorization: 'Bearer invalid-fixture-token' }];
   for (const headers of invalidHeaders) {
     expect((await request.get('/api/notes', { headers })).status()).toBe(401);
+    expect((await request.get('/api/notes/snapshot', { headers })).status()).toBe(401);
     expect((await request.post('/api/notes/search', { headers, data: { positions: [1] } })).status()).toBe(401);
     expect((await request.get(path, { headers })).status()).toBe(401);
     expect((await request.put(path, { headers, data: opaqueEnvelope(2) })).status()).toBe(401);

@@ -10,6 +10,7 @@ use worker::{Env, Method, Request, Response};
 const NOTES_PATH: &str = "/api/notes";
 const NOTE_PREFIX: &str = "/api/notes/";
 const SEARCH_PATH: &str = "/api/notes/search";
+const SNAPSHOT_PATH: &str = "/api/notes/snapshot";
 const BLOOM_BITS: u16 = 16_384;
 const BLOOM_DIGITS: usize = BLOOM_BITS as usize / 4;
 const MAX_WRITE_BYTES: usize = 256 * 1024 + BLOOM_DIGITS + 32;
@@ -50,6 +51,13 @@ pub(crate) async fn route(
         }
         let notes = NoteStore::new(env.d1("DB")?).list().await?;
         return Ok(Response::from_json(&json!({ "notes": notes }))?);
+    }
+    if path == SNAPSHOT_PATH {
+        if request.method() != Method::Get {
+            return Err(Problem::MethodNotAllowed("GET"));
+        }
+        let snapshot = NoteStore::new(env.d1("DB")?).snapshot().await?;
+        return Ok(Response::from_json(&snapshot)?);
     }
     if path == SEARCH_PATH {
         if request.method() != Method::Post {

@@ -13,6 +13,15 @@ const CARDS_PATH: &str = "/api/cards";
 const DUE_PATH: &str = "/api/cards/due";
 const CARD_PREFIX: &str = "/api/cards/";
 const MAX_CARD_WRITE_BYTES: usize = 256 * 1024;
+// Preserve the maximum ciphertext of a minimal PATCH as CAS metadata grows.
+const MAX_EDIT_CIPHERTEXT_BYTES: usize = MAX_CARD_WRITE_BYTES
+    - r#"{"baseVersion":1,"envelope":{"format":1,"nonce":"AAAAAAAAAAAAAAAA","ciphertext":""}}"#
+        .len();
+const MAX_VERSION_DIGITS: usize = MAX_SAFE_JS_INTEGER.ilog10() as usize + 1;
+const MAX_CARD_EDIT_BYTES: usize = MAX_CARD_WRITE_BYTES
+    + (MAX_VERSION_DIGITS - 1)
+    + r#","resetScheduleVersion":"#.len()
+    + MAX_VERSION_DIGITS;
 const MAX_REVIEW_BYTES: usize = 256;
 
 #[derive(Deserialize)]
@@ -91,7 +100,10 @@ pub(crate) async fn route(
     let id = suffix;
     if request.method() == Method::Patch {
         let edit: CardEdit =
-            read_json(&mut request, MAX_CARD_WRITE_BYTES, Problem::InvalidEnvelope).await?;
+            read_json(&mut request, MAX_CARD_EDIT_BYTES, Problem::InvalidEnvelope).await?;
+        if edit.envelope.ciphertext.len() > MAX_EDIT_CIPHERTEXT_BYTES {
+            return Err(Problem::TooLarge);
+        }
         if !edit.envelope.is_supported()
             || !(1..MAX_SAFE_JS_INTEGER).contains(&edit.base_version)
             || edit

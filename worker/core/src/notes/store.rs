@@ -1,7 +1,7 @@
 use crate::http::Envelope;
 use serde::{Deserialize, Serialize};
 use worker::wasm_bindgen::JsValue;
-use worker::{D1Database, Error, Result};
+use worker::{D1Database, D1Result, Error, Result};
 
 pub(super) struct NoteStore(D1Database);
 
@@ -37,6 +37,18 @@ pub(super) struct NoteSnapshot {
     pub notebook_generation: u64,
 }
 
+#[derive(Deserialize)]
+struct NotebookClock {
+    generation: u64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct NotebookSnapshot {
+    notebook_generation: u64,
+    notes: Vec<StoredNote>,
+}
+
 impl StoredRow {
     fn into_note(self) -> Result<StoredNote> {
         let envelope = serde_json::from_str(&self.envelope)
@@ -51,6 +63,14 @@ impl StoredRow {
     }
 }
 
+fn read_notes(result: &D1Result) -> Result<Vec<StoredNote>> {
+    result
+        .results::<StoredRow>()?
+        .into_iter()
+        .map(StoredRow::into_note)
+        .collect()
+}
+
 impl NoteStore {
     pub fn new(database: D1Database) -> Self {
         Self(database)
@@ -62,6 +82,31 @@ impl NoteStore {
             .all()
             .await?
             .results()
+    }
+
+    pub async fn snapshot(&self) -> Result<NotebookSnapshot> {
+        // D1 runs the batch in one transaction, including when there are no notes.
+        let results = self
+            .0
+            .batch(vec![
+                self.0
+                    .prepare("SELECT generation FROM notebook_clock WHERE singleton = 1"),
+                self.0
+                    .prepare("SELECT id, version, envelope FROM notes ORDER BY rowid DESC"),
+            ])
+            .await?;
+        let [clock, notes] = results.as_slice() else {
+            return Err(Error::RustError("Could not read notebook snapshot".into()));
+        };
+        let clock = clock
+            .results::<NotebookClock>()?
+            .into_iter()
+            .next()
+            .ok_or_else(|| Error::RustError("Missing notebook clock".into()))?;
+        Ok(NotebookSnapshot {
+            notebook_generation: clock.generation,
+            notes: read_notes(notes)?,
+        })
     }
 
     pub async fn load(&self, id: &str) -> Result<Option<NoteSnapshot>> {
@@ -90,7 +135,8 @@ impl NoteStore {
             .map_err(|_| Error::RustError("Could not serialize query positions".into()))?;
         // Return an indexed row only if every requested bit is set. Unindexed legacy
         // rows are checked in the browser until the owner saves them with an index.
-        self.0
+        let result = self
+            .0
             .prepare(
                 "SELECT id, version, envelope FROM notes
                  WHERE search_index IS NULL OR NOT EXISTS (
@@ -102,11 +148,8 @@ impl NoteStore {
             )
             .bind(&[positions.into()])?
             .all()
-            .await?
-            .results::<StoredRow>()?
-            .into_iter()
-            .map(StoredRow::into_note)
-            .collect()
+            .await?;
+        read_notes(&result)
     }
 
     pub async fn save(

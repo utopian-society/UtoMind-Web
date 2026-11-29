@@ -51,4 +51,6 @@ npm test
 
 經身分驗證後，`GET /api/notes` 列出 `{ notes: [{ id, version }] }`；`GET /api/notes/:id` 讀取 `{ id, version, envelope }`。`PUT /api/notes/:id` 接收 `{ format: 1, nonce, ciphertext, searchIndex }`，其中 `searchIndex` 是 4,096 位小寫十六進位的 Bloom 位元集；舊格式省略索引時以無索引儲存。成功回傳 `{ id, version }`，版本從 1 起算。
 
+`GET /api/notes/snapshot` 回傳同一 D1 交易中的 `{ notebookGeneration, notes: [{ id, version, envelope }] }`。`await notes.snapshot()` 取得整冊密文；其 `load(id)` 在瀏覽器解密單筆，回傳 `{ id, version, document, envelopeNonce }`，缺失回傳 `null`，無法解密則拋錯。重新驗證來源時，可比較新快照中該筆的 `version` 和 `envelopeNonce`，並取同一快照的 `notebookGeneration` 給寫入檢查。
+
 `POST /api/notes/search` 接收 `{ positions: number[] }`（1 至 128 個整數，每個介於 0 至 16,383），回傳密文候選 `{ notes: [{ id, version, envelope }] }`。查詢位置取自最多 32 組相異的連續雙字元；瀏覽器仍比對完整查詢。搜尋掃描筆記列，回傳筆數不等於 D1 掃描列數。

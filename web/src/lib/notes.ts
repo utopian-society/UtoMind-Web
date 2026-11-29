@@ -6,12 +6,20 @@ import { requestWorkspace, type WorkspaceRequest } from './workspace-request';
 
 export type NoteVersion = Readonly<{ id: string; version: number }>;
 export type SavedNote = NoteVersion & Readonly<{ document: CornellNote }>;
-type NoteSnapshot = SavedNote & Readonly<{ notebookGeneration: number; envelopeNonce: string }>;
+type SnapshotNote = SavedNote & Readonly<{ envelopeNonce: string }>;
+type NoteSnapshot = SnapshotNote & Readonly<{ notebookGeneration: number }>;
 type SnapshotOptions = Readonly<{ withNotebookGeneration: true }>;
+
+export type NotebookSnapshot = Readonly<{
+  notebookGeneration: number;
+  /** Decrypt from this snapshot only. Returns null for an absent note; throws on an unreadable note. */
+  load(id: string): Promise<SnapshotNote | null>;
+}>;
 
 export interface NoteRepository {
   list(): Promise<NoteVersion[]>;
   search(query: string): Promise<NoteVersion[]>;
+  snapshot(): Promise<NotebookSnapshot>;
   load(id: string): Promise<SavedNote>;
   load(id: string, options: SnapshotOptions): Promise<NoteSnapshot>;
   save(id: string, document: CornellNote): Promise<NoteVersion>;
@@ -39,7 +47,9 @@ function notePath(id: string): string {
   return `/api/notes/${id}`;
 }
 
-function readStored(value: unknown): NoteVersion & { envelope: unknown } {
+type StoredNote = NoteVersion & Readonly<{ envelope: unknown }>;
+
+function readStored(value: unknown): StoredNote {
   if (typeof value !== 'object' || value === null || !('envelope' in value)) {
     throw new Error('Invalid note response');
   }
@@ -64,14 +74,17 @@ export function createNoteRepository(
     return readCornellNote(await decryptJson(dataKey, `cornell-note:${id}`, envelope));
   }
 
+  async function readSaved({ id, version, envelope }: StoredNote): Promise<SavedNote> {
+    return { id, version, document: await verifyCornellConfirmation(await readDocument(id, envelope)) };
+  }
+
   async function load(id: string): Promise<SavedNote>;
   async function load(id: string, options: SnapshotOptions): Promise<NoteSnapshot>;
   async function load(id: string, options?: SnapshotOptions): Promise<SavedNote | NoteSnapshot> {
     const response = await readResponse(notePath(id));
     const stored = readStored(await response.json());
     if (stored.id !== id) throw new Error('Note response does not match');
-    const document = await verifyCornellConfirmation(await readDocument(id, stored.envelope));
-    const note = { id, version: stored.version, document };
+    const note = await readSaved(stored);
     if (!options) return note;
 
     const generationHeader = response.headers.get('X-UtoMind-Notebook-Generation');
@@ -89,6 +102,31 @@ export function createNoteRepository(
         throw new Error('Invalid note list');
       }
       return result.notes.map(readVersion);
+    },
+
+    async snapshot() {
+      const result = await readJson('/api/notes/snapshot');
+      if (typeof result !== 'object' || result === null
+        || !('notebookGeneration' in result) || typeof result.notebookGeneration !== 'number'
+        || !Number.isSafeInteger(result.notebookGeneration) || result.notebookGeneration < 0
+        || !('notes' in result) || !Array.isArray(result.notes)) {
+        throw new Error('Invalid notebook snapshot');
+      }
+
+      const stored = new Map<string, StoredNote>();
+      for (const entry of result.notes) {
+        const note = readStored(entry);
+        if (stored.has(note.id)) throw new Error('Duplicate note in notebook snapshot');
+        stored.set(note.id, note);
+      }
+      return {
+        notebookGeneration: result.notebookGeneration,
+        async load(id) {
+          const note = stored.get(id);
+          if (!note) return null;
+          return { ...await readSaved(note), envelopeNonce: readEncryptedEnvelope(note.envelope).nonce };
+        },
+      };
     },
 
     async search(query) {
