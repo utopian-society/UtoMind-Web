@@ -1,0 +1,63 @@
+:root {
+  font-family: system-ui, 'Noto Sans TC', 'PingFang TC', 'Microsoft JhengHei', sans-serif;
+  color: #392f2a;
+  background: #fcf7f0;
+  font-synthesis: none;
+  --ink: #392f2a;
+  --muted: #6e5c55;
+  --paper: #fffdfa;
+  --edge: #e8dad1;
+  --coral-pink: #ffc4b7;
+  --coral-soft: #ffe7df;
+  --coral-ink: #8c4034;
+  --coral-green: #d5ebdc;
+  --green-ink: #285e4b;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+body { margin: 0; }
+button, textarea { font: inherit; }
+button { cursor: pointer; }
+:focus-visible { outline: 2px solid var(--green-ink); outline-offset: 4px; }
+
+.site-header { border-bottom: 1px solid var(--edge); background: var(--paper); }
+.site-header-inner, .page { width: min(calc(100% - 4rem), 65rem); margin-inline: auto; }
+.site-header-inner { display: flex; align-items: center; justify-content: space-between; min-height: 4.25rem; }
+.site-caption { font-size: 0.85rem; color: var(--muted); }
+.source-offer { padding: 1rem 2rem 2rem; text-align: center; font-size: 0.85rem; }
+.source-offer a { color: var(--muted); }
+
+.wordmark {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font-size: 1.2rem;
+  font-weight: 750;
+  letter-spacing: -0.025em;
+}
+
+.page { padding-block: 3rem; }
+h1 { font-size: clamp(2rem, 4vw, 3rem); margin: 0; letter-spacing: -0.035em; line-height: 1.2; }
+p { color: var(--muted); line-height: 1.65; }
+.eyebrow { color: var(--coral-ink); margin: 0 0 0.65rem; font-size: 0.85rem; font-weight: 700; letter-spacing: 0.12em; }
+.section-header { display: flex; align-items: end; gap: 1rem; justify-content: space-between; }
+
+.primary-button, .secondary-button {
+  padding: 0.55rem 0.9rem;
+  border: 1px solid transparent;
+  border-radius: 0.55rem;
+  font-weight: 650;
+}
+
+.primary-button { color: var(--paper); background: var(--green-ink); }
+.primary-button:hover { background: #194c3a; }
+.secondary-button { color: var(--green-ink); background: var(--coral-green); }
+.secondary-button:hover { border-color: var(--green-ink); }
+button:disabled { cursor: default; }
+
+.back-link { color: var(--green-ink); padding: 0; border: 0; background: none; margin-bottom: 1rem; }
+.back-link:hover { text-decoration: underline; }

@@ -1,0 +1,185 @@
+import { expect, test, type Page } from '@playwright/test';
+import {
+  acceptCards, cardReply, decryptFixtureCard, evaluateReply, fixtureTime, holdNextCardWrite,
+  ownerAt, secondDevice, startCardGeneration, startNote, watchAcceptance, watchCardEdit,
+} from './support';
+
+export function registerTodayReview() {
+  test('逐張認收的密文可跨裝置複習，評級只更新一次且可同日再到期', async ({ page, browser }) => {
+    const { noteId, rowId, rowAlias, requestId } = await startCardGeneration(page);
+    const reply = JSON.parse(cardReply(requestId, [rowAlias, 'summary'], '乘法認收範例'));
+    const skipped = { ...reply.cards[0], back: [{ type: 'paragraph', text: '此候選仍留在原分頁' }] };
+    await evaluateReply(page, JSON.stringify({ ...reply, cards: [...reply.cards, skipped] }));
+    const first = page.getByRole('article', { name: '候選卡片 1' });
+    await first.getByRole('button', { name: '編輯雙面' }).click();
+    const answer = '三組四個，答案為十二。';
+    await first.getByRole('textbox', { name: '背面', exact: true }).fill(answer);
+
+    const reviewedAt = Date.UTC(2000, 0, 2, 12);
+    await page.context().setExtraHTTPHeaders(fixtureTime(reviewedAt));
+    const other = await secondDevice(browser, page);
+    try {
+      const device = await other.newPage();
+      const { held } = await holdNextCardWrite(page);
+      const conflict = watchAcceptance(page);
+      const saved = watchAcceptance(page, 201);
+      await first.getByRole('button', { name: '認收' }).click();
+      const route = await held;
+      await startNote(device);
+      await device.getByRole('textbox', { name: '提示題' }).fill('另一份筆記');
+      await expect(device.getByRole('status')).toHaveText(/^已儲存 · 版本 \d+$/);
+      await route.continue();
+      expect((await conflict).status()).toBe(409);
+      const response = await saved;
+      const metadata = await response.json();
+      expect(metadata.id).not.toBe(noteId);
+      expect(metadata).toMatchObject({ dueAt: reviewedAt, lastReviewedAt: null, scheduleVersion: 0 });
+      await expect(page.getByText('此候選仍留在原分頁', { exact: true })).toBeVisible();
+
+      const body = response.request().postDataJSON();
+      expect(Object.keys(body).sort()).toEqual(['courseId', 'courseVersion', 'envelope', 'notebookGeneration']);
+      expect(Object.keys(body.envelope).sort()).toEqual(['ciphertext', 'format', 'nonce']);
+      const write = response.request().url() + response.request().postData();
+      for (const privateValue of [noteId, rowId, answer, 'summary', requestId]) expect(write).not.toContain(privateValue);
+
+      const clear = await decryptFixtureCard(page, metadata.id, body.envelope);
+      expect(clear).toMatchObject({
+        schemaVersion: 1,
+        back: [{ type: 'paragraph', text: answer }],
+        source: { noteId, references: [{ id: rowId }, { id: 'summary' }] },
+      });
+
+      await device.getByRole('button', { name: /返回筆記列表/ }).click();
+      await device.getByRole('button', { name: '卡庫' }).click();
+      const card = device.getByRole('article', { name: `卡片 ${metadata.id.slice(0, 8)}` });
+      await expect(card).toContainText(answer);
+      await expect(card).toContainText('可首次複習');
+      await expect(device.getByText('此候選仍留在原分頁', { exact: true })).toHaveCount(0);
+
+      const duePath = '/api/cards/due';
+      const reviewPath = `/api/cards/${metadata.id}/review`;
+      await page.clock.install({ time: reviewedAt });
+      await other.setExtraHTTPHeaders(fixtureTime(reviewedAt));
+      for (const tab of [page, device]) {
+        await tab.getByRole('button', { name: /返回筆記列表/ }).click();
+        await tab.getByRole('button', { name: '今日複習' }).click();
+        await expect(tab.getByText('乘法認收範例', { exact: true })).toBeVisible();
+        await expect(tab.getByText(answer, { exact: true })).toHaveCount(0);
+        await expect(tab.getByRole('button', { name: '無法作答' })).toHaveCount(0);
+      }
+      const trial = '這段試答只留在本台裝置';
+      const trialBox = (tab: Page) => tab.getByRole('textbox', { name: /試答/ });
+      await trialBox(page).fill(trial);
+      await expect(trialBox(device)).toHaveValue('');
+      await page.getByRole('button', { name: '翻面' }).click();
+      await expect(page.getByText(trial, { exact: true })).toBeVisible();
+      await expect(page.getByText(answer, { exact: true })).toBeVisible();
+      await expect(page.getByText(/答得出但費力/)).toBeVisible();
+      await expect(page.getByRole('group', { name: '複習評級' }).getByRole('button')).toHaveText(
+        ['無法作答', '困難', '尚可', '簡單'],
+      );
+
+      const rating = page.waitForResponse((response) =>
+        new URL(response.url()).pathname === reviewPath && response.request().method() === 'POST');
+      await page.getByRole('button', { name: '無法作答' }).click();
+      const rated = await rating;
+      expect(rated.status()).toBe(200);
+      const firstRating = { contentVersion: 1, scheduleVersion: 0, courseVersion: 1, rating: 'again' };
+      expect(rated.request().postDataJSON()).toEqual(firstRating);
+      const dueAt = reviewedAt + 60_000;
+      const firstReview = { id: metadata.id, lastReviewedAt: reviewedAt, dueAt, scheduleVersion: 1 };
+      expect(await rated.json()).toEqual(firstReview);
+      await expect(page.getByText('目前沒有到期的卡片。')).toBeVisible();
+
+      const early = await other.request.get(duePath, { headers: ownerAt(dueAt - 1) });
+      expect(await early.json()).toMatchObject({ cards: [], serverNow: dueAt - 1, nextDueAt: dueAt });
+      const earlyRating = await other.request.post(reviewPath, {
+        headers: ownerAt(dueAt - 1), data: { contentVersion: 1, scheduleVersion: 1, courseVersion: 1, rating: 'easy' },
+      });
+      expect(earlyRating.status()).toBe(409);
+
+      await page.context().setExtraHTTPHeaders(fixtureTime(dueAt));
+      await page.clock.fastForward(60_000);
+      await expect(page.getByText('乘法認收範例', { exact: true })).toBeVisible();
+      await expect(trialBox(page)).toHaveValue('');
+      await expect(page.getByText(answer, { exact: true })).toHaveCount(0);
+
+      const stale = await other.request.post(reviewPath, {
+        headers: ownerAt(dueAt), data: { ...firstRating, rating: 'easy' },
+      });
+      expect(stale.status()).toBe(409);
+      const cardFields = { courseId: body.courseId, courseVersion: 1, courseStatus: 'active', contentVersion: 1, envelope: body.envelope };
+      const due = await other.request.get(duePath, { headers: ownerAt(dueAt) });
+      expect((await due.json()).cards).toContainEqual({ ...firstReview, ...cardFields });
+      const overdue = await other.request.get(duePath, { headers: ownerAt(dueAt + 86_400_000) });
+      expect((await overdue.json()).cards).toContainEqual({ ...firstReview, ...cardFields });
+
+      const ratings = await Promise.all([
+        page.request.post(reviewPath, { headers: ownerAt(dueAt), data: { contentVersion: 1, scheduleVersion: 1, courseVersion: 1, rating: 'hard' } }),
+        other.request.post(reviewPath, { headers: ownerAt(dueAt), data: { contentVersion: 1, scheduleVersion: 1, courseVersion: 1, rating: 'easy' } }),
+      ]);
+      expect(ratings.map((response) => response.status()).sort()).toEqual([200, 409]);
+      const accepted = await ratings.find((response) => response.ok())!.json();
+      expect(accepted).toMatchObject({ id: metadata.id, scheduleVersion: 2, lastReviewedAt: dueAt });
+      const reloaded = await other.request.get('/api/cards', { headers: ownerAt(dueAt) });
+      expect((await reloaded.json()).cards).toContainEqual({ ...accepted, ...cardFields });
+    } finally {
+      await other.close();
+    }
+  });
+
+  for (const action of ['重新整理今日複習', '尚可', '切回分頁'] as const) {
+    const actionLabel = action === '尚可' ? '送出舊卡面的評級' : action;
+    test(`另一台裝置保留進度改卡後，${actionLabel}會更新卡面並清除舊試答`, async ({ page, browser }) => {
+      const { requestId } = await startCardGeneration(page);
+      const now = Date.UTC(2000, 0, 2, 12);
+      await page.context().setExtraHTTPHeaders(fixtureTime(now));
+      const [id] = await acceptCards(page, requestId, [{ front: '這是舊卡正面', sources: ['summary'] }]);
+      const back = (tab: Page) => tab.getByRole('button', { name: /返回筆記列表/ });
+      await back(page).click();
+      await page.getByRole('button', { name: '今日複習' }).click();
+      const trial = page.getByRole('textbox', { name: /試答/ });
+      const flip = page.getByRole('button', { name: '翻面' });
+      await trial.fill('舊卡的試答');
+      await flip.click();
+      await expect(page.getByText('原卡答案', { exact: true })).toBeVisible();
+
+      const other = await secondDevice(browser, page);
+      try {
+        const device = await other.newPage();
+        await device.goto('/');
+        await device.getByRole('button', { name: /知識學習/ }).click();
+        await device.getByRole('button', { name: '卡庫' }).click();
+        const card = device.getByRole('article', { name: `卡片 ${id.slice(0, 8)}` });
+        await card.getByRole('button', { name: '手動改卡' }).click();
+        await card.getByRole('button', { name: '編輯雙面' }).click();
+        await card.getByRole('textbox', { name: '正面', exact: true }).fill('這是新卡正面');
+        await card.getByRole('textbox', { name: '背面', exact: true }).fill('這是新卡背面');
+        const writing = watchCardEdit(device, id);
+        await card.getByRole('button', { name: '儲存卡片' }).click();
+        expect(await (await writing).json()).toMatchObject({ contentVersion: 2, scheduleVersion: 0 });
+
+        const rating = action === '尚可' ? page.waitForResponse((response) =>
+          new URL(response.url()).pathname === `/api/cards/${id}/review`) : null;
+        if (action === '切回分頁') await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+        else await page.getByRole('button', { name: action }).click();
+        if (rating) {
+          const rejected = await rating;
+          expect(rejected.request().postDataJSON()).toEqual({ contentVersion: 1, scheduleVersion: 0, courseVersion: 1, rating: 'good' });
+          expect(rejected.status()).toBe(409);
+        }
+        await expect(page.getByText('這是新卡正面', { exact: true })).toBeVisible();
+        await expect(trial).toHaveValue('');
+        await expect(page.getByText('這是新卡背面', { exact: true })).toHaveCount(0);
+        await flip.click();
+        await expect(page.getByText('這是新卡背面', { exact: true })).toBeVisible();
+        const due = await page.request.get('/api/cards/due', { headers: ownerAt(now) });
+        expect((await due.json()).cards).toContainEqual(expect.objectContaining({
+          id, contentVersion: 2, scheduleVersion: 0, lastReviewedAt: null,
+        }));
+      } finally {
+        await other.close();
+      }
+    });
+  }
+}

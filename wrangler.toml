@@ -1,0 +1,38 @@
+name = "utomind-web"
+main = "worker/build/worker/shim.mjs"
+compatibility_date = "2026-11-23"
+compatibility_flags = ["global_fetch_strictly_public", "cache_option_overrides_cache_control"]
+preview_urls = false
+
+[vars]
+# Keep disabled until the authorized Workers Free acceptance verifies public egress.
+AI_RELAY_ENABLED = "false"
+AI_RELAY_APP_HOSTS = ""
+
+[observability]
+enabled = false
+
+[observability.logs]
+enabled = false
+invocation_logs = false
+
+[observability.traces]
+enabled = false
+
+[assets]
+directory = ".artifacts/web"
+run_worker_first = ["/api/*"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "utomind"
+database_id = "00000000-0000-4000-8000-000000000002"
+migrations_dir = "worker/migrations"
+
+[[durable_objects.bindings]]
+name = "WORKSPACE_SYNC"
+class_name = "WorkspaceSync"
+
+[[migrations]]
+tag = "workspace-sync-v1"
+new_sqlite_classes = ["WorkspaceSync"]

@@ -1,0 +1,14 @@
+{
+  "name": "utomind-opaque-lab",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22.12.0" },
+  "scripts": {
+    "build:browser": "sh scripts/build-browser.sh",
+    "test:browser": "node tests/local-worker.mjs"
+  },
+  "devDependencies": {
+    "playwright": "1.65.1",
+    "wrangler": "4.168.0"
+  }
+}

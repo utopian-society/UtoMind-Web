@@ -1,0 +1,31 @@
+{
+  "name": "utomind-web",
+  "private": true,
+  "type": "module",
+  "engines": { "node": "^24.0.0" },
+  "scripts": {
+    "build": "npm run build:kdf && vite build",
+    "build:kdf": "sh web/build-kdf.sh",
+    "build:deploy": "node scripts/build-deploy.mjs",
+    "build:worker": "cd worker && worker-build --release --locked",
+    "check": "npm run build:kdf && svelte-check --tsconfig ./tsconfig.json",
+    "db:migrate": "WRANGLER_SEND_METRICS=false wrangler d1 migrations apply DB --local --persist-to \"${UTOMIND_EDGE_STATE:-.artifacts/edge-state}\"",
+    "dev": "npm run build && npm run build:worker && npm run db:migrate && WRANGLER_SEND_METRICS=false wrangler dev --local --ip 127.0.0.1 --port \"${UTOMIND_EDGE_PORT:-8788}\" --inspector-port 0 --persist-to \"${UTOMIND_EDGE_STATE:-.artifacts/edge-state}\" --show-interactive-dev-session=false",
+    "dev:fixture": "node tests/harness/dev.mjs",
+    "test:install": "PLAYWRIGHT_BROWSERS_PATH=$PWD/.artifacts/playwright playwright install --only-shell chromium",
+    "test": "PLAYWRIGHT_BROWSERS_PATH=$PWD/.artifacts/playwright playwright test"
+  },
+  "dependencies": {
+    "katex": "^0.19.1"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.65.1",
+    "@sveltejs/vite-plugin-svelte": "^7.3.2",
+    "@types/node": "^24.0.0",
+    "svelte": "^5.59.2",
+    "svelte-check": "^4.7.8",
+    "typescript": "~5.9.3",
+    "vite": "^8.4.0",
+    "wrangler": "4.168.0"
+  }
+}
