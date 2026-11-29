@@ -24,7 +24,7 @@ export interface CardRepository {
     document: CardDocument,
     options?: Readonly<{ resetScheduleVersion?: number; notebookGeneration?: number }>,
   ): Promise<CardMetadata>;
-  review(schedule: Pick<CardSchedule, 'id' | 'scheduleVersion'>, rating: ReviewRating): Promise<CardSchedule>;
+  review(base: Pick<SavedCard, 'id' | 'contentVersion' | 'scheduleVersion'>, rating: ReviewRating): Promise<CardSchedule>;
 }
 
 export class NotebookChangedError extends Error {}
@@ -137,12 +137,12 @@ export function createCardRepository(
       return metadata;
     },
 
-    async review({ id, scheduleVersion }, rating) {
+    async review({ id, contentVersion, scheduleVersion }, rating) {
       if (!isUuidV4(id)) throw new Error('Invalid card ID');
       const response = await requestWorkspace(request, `/api/cards/${id}/review`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ scheduleVersion, rating }),
+        body: JSON.stringify({ contentVersion, scheduleVersion, rating }),
       });
       if (response.status === 409) throw new ReviewUnavailableError();
       if (!response.ok) throw new Error('Could not save review rating');

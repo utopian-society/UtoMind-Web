@@ -45,6 +45,7 @@ struct CardEdit {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ReviewSubmission {
+    content_version: u64,
     schedule_version: u64,
     rating: Rating,
 }
@@ -87,11 +88,13 @@ pub(crate) async fn route(
         }
         let submission: ReviewSubmission =
             read_json(&mut request, MAX_REVIEW_BYTES, Problem::InvalidReview).await?;
-        if submission.schedule_version > MAX_SAFE_JS_INTEGER {
+        if !(1..=MAX_SAFE_JS_INTEGER).contains(&submission.content_version)
+            || submission.schedule_version >= MAX_SAFE_JS_INTEGER
+        {
             return Err(Problem::InvalidReview);
         }
         let schedule = CardStore::new(env.d1("DB")?)
-            .review(id, submission.schedule_version, now(), submission.rating)
+            .review(id, submission, now())
             .await?
             .ok_or(Problem::ReviewUnavailable)?;
         return Ok(Response::from_json(&schedule)?);
@@ -119,17 +122,7 @@ pub(crate) async fn route(
             return Err(Problem::InvalidEnvelope);
         }
         let store = CardStore::new(env.d1("DB")?);
-        if let Some(card) = store
-            .update(
-                id,
-                &edit.envelope,
-                edit.base_version,
-                edit.notebook_generation,
-                edit.reset_schedule_version,
-                now(),
-            )
-            .await?
-        {
+        if let Some(card) = store.update(id, &edit, now()).await? {
             return Ok(Response::from_json(&card)?);
         }
         if let Some(generation) = edit.notebook_generation

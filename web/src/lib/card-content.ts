@@ -1,3 +1,4 @@
+import { isSha256Hex, sha256Json } from './content-crypto';
 import { isUuidV4 } from './cornell';
 import type { ComparableQuestionContent } from './cornell-review';
 import { contentParts, readStructuredContent, type StructuredContent } from './structured-content';
@@ -18,8 +19,7 @@ export const MISSING_REFERENCE_FINGERPRINT = '-'.repeat(64);
 export async function fingerprintCardReference(source: ComparableQuestionContent, id: string): Promise<string | null> {
   const content = id === SUMMARY_REFERENCE_ID ? source.summary : source.rows.find((row) => row.id === id);
   if (!content || (id === SUMMARY_REFERENCE_ID && source.summary.length === 0)) return null;
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(content)));
-  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
+  return sha256Json(content);
 }
 
 export function hasCardContent(content: StructuredContent): boolean {
@@ -30,10 +30,6 @@ export function readCardSide(value: unknown): StructuredContent {
   const content = readStructuredContent(value);
   if (!hasCardContent(content)) throw new Error('Empty card side');
   return content;
-}
-
-function isFingerprint(value: unknown): value is string {
-  return typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
 }
 
 function readSource(value: unknown): CardSourceReferences {
@@ -48,13 +44,13 @@ function readSource(value: unknown): CardSourceReferences {
     if (typeof reference !== 'object' || reference === null
       || !('id' in reference) || (reference.id !== SUMMARY_REFERENCE_ID && !isUuidV4(reference.id)) || ids.has(reference.id)
       || !('fingerprint' in reference)
-      || (!isFingerprint(reference.fingerprint) && reference.fingerprint !== MISSING_REFERENCE_FINGERPRINT)) {
+      || (!isSha256Hex(reference.fingerprint) && reference.fingerprint !== MISSING_REFERENCE_FINGERPRINT)) {
       throw new Error('Invalid card reference');
     }
     const { id, fingerprint } = reference;
     const checked = 'checkedFingerprint' in reference ? reference.checkedFingerprint : undefined;
     if (Object.keys(reference).length !== (checked === undefined ? 2 : 3)
-      || (checked !== undefined && (!isFingerprint(fingerprint) || (checked !== null && !isFingerprint(checked))))) {
+      || (checked !== undefined && (!isSha256Hex(fingerprint) || (checked !== null && !isSha256Hex(checked))))) {
       throw new Error('Invalid card reference check');
     }
     ids.add(id);

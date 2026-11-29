@@ -37,8 +37,9 @@
     try {
       const queue = await cards.listDue();
       const opened = current;
-      if (!opened || !queue.cards.some((card) => card.id === opened.id && card.scheduleVersion === opened.scheduleVersion)) {
-        showCard(queue.cards[0] ?? null);
+      const latest = queue.cards.find((card) => card.id === opened?.id);
+      if (!opened || !latest || latest.contentVersion !== opened.contentVersion || latest.scheduleVersion !== opened.scheduleVersion) {
+        showCard(latest ?? queue.cards[0] ?? null);
       }
       dueCount = queue.cards.length;
       // Anchor to the Worker's clock so a device's wall clock cannot show a card early.
@@ -61,7 +62,7 @@
         ratingError = '無法儲存複習評級，請重試。';
         return;
       }
-      ratingError = '這次複習已不可提交，請依最新進度繼續。';
+      ratingError = '這次複習已不可提交，請依最新卡面及複習進度繼續。';
     } finally {
       saving = false;
     }

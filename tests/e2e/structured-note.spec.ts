@@ -1,7 +1,7 @@
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { expect, test } from '@playwright/test';
 import { decryptJson, encryptJson, importContentKeys } from '../../web/src/lib/content-crypto';
-import { newCornellNote } from '../../web/src/lib/cornell';
+import { newCornellNote, newCornellRow } from '../../web/src/lib/cornell';
 import { getQuestionSource } from '../../web/src/lib/cornell-review';
 import { createNoteRepository } from '../../web/src/lib/notes';
 import type { StructuredContent } from '../../web/src/lib/structured-content';
@@ -73,6 +73,34 @@ test('第 2 版筆記保留結構與 ID，在新版讀取時仍須確認完成',
     schemaVersion: 3, confirmation: null, rows: [{ ...legacyRow, corrections: [] }], summary: legacy.summary,
   });
   expect(await getQuestionSource(saved)).toBeNull();
+});
+
+test('只有指紋的舊已完成筆記仍可出題，儲存空白列保留同一完成版本', async ({ baseURL, request }) => {
+  const keys = await importContentKeys(randomBytes(32));
+  const notes = createNoteRepository(keys, (path, init) => fetch(new URL(path, baseURL), {
+    ...init,
+    headers: { ...init.headers, ...ownerHeaders },
+  }));
+  const id = randomUUID();
+  const rowId = randomUUID();
+  const cue = [{ type: 'paragraph', text: '一加一是多少？' }] as const;
+  const recall = [{ type: 'paragraph', text: '2' }] as const;
+  const summary = [{ type: 'paragraph', text: '加法' }] as const;
+  const evidence = { rows: [{ id: rowId, cue, recall, supplements: [] }], summary };
+  const legacy = {
+    schemaVersion: 3,
+    rows: [{ id: rowId, cue: [{ id: 'cue', ...cue[0] }], recall: [{ id: 'recall', ...recall[0] }], corrections: [] }],
+    summary: [{ id: 'summary', ...summary[0] }],
+    confirmation: createHash('sha256').update(JSON.stringify(evidence)).digest('hex'),
+  };
+  const envelope = await encryptJson(keys.dataKey, `cornell-note:${id}`, legacy);
+  expect((await request.put(`/api/notes/${id}`, { headers: ownerHeaders, data: envelope })).ok()).toBe(true);
+
+  const saved = await notes.load(id);
+  const source = await getQuestionSource(saved);
+  expect(source).toMatchObject({ ...evidence, completionVersion: expect.any(String) });
+  await notes.save(id, { ...saved.document, rows: [...saved.document.rows, newCornellRow()] });
+  expect(await getQuestionSource(await notes.load(id))).toMatchObject({ ...evidence, completionVersion: source!.completionVersion });
 });
 
 test('舊筆記可搜尋、保留筆記列與回想作答，續編後可搜尋新版', async ({ page, request }) => {

@@ -125,6 +125,7 @@ test('勘誤只替換單一段落、清單項目或儲存格中選取的字詞�
   const id = await confirmAndSave(page);
   const saved = await loadSavedNote(page, id);
   expect(await getQuestionSource(saved)).toEqual({
+    completionVersion: expect.any(String),
     noteId: id,
     version: saved.version,
     rows: [{

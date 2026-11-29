@@ -1,9 +1,9 @@
 <script lang="ts">
-  import { tick } from 'svelte';
   import ContentField from './ContentField.svelte';
   import ContentToolbar from './ContentToolbar.svelte';
   import type { CardSides } from './lib/card-content';
-  import { newContentBlock, type ContentBlockType, type StructuredContent } from './lib/structured-content';
+  import { insertContentBlock } from './lib/content-editor';
+  import type { ContentBlockType, StructuredContent } from './lib/structured-content';
 
   let { value, onedit }: { value: CardSides; onedit: (next: CardSides) => void } = $props();
   const sides = ['front', 'back'] as const;
@@ -17,15 +17,9 @@
     onedit({ front: value.front, back: value.back, [side]: content });
   }
 
-  async function insertBlock(type: ContentBlockType) {
+  function insertBlock(type: ContentBlockType) {
     const { side, blockId } = target;
-    const content = value[side];
-    const block = newContentBlock(type);
-    const previous = content.findIndex(({ id }) => id === blockId);
-    const index = previous === -1 ? content.length : previous + 1;
-    editSide(side, [...content.slice(0, index), block, ...content.slice(index)]);
-    await tick();
-    editor.querySelector<HTMLTextAreaElement>(`[data-content-block-id="${block.id}"] textarea`)?.focus();
+    void insertContentBlock(editor, value[side], blockId, type, (next) => editSide(side, next));
   }
 </script>
 

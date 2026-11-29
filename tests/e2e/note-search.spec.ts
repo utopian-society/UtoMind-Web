@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { fixtureD1 } from '../harness/d1';
 import { randomUUID } from 'node:crypto';
 import { expect, test, type Page } from '@playwright/test';
 import fixture from '../harness/fixture.json' with { type: 'json' };
@@ -113,9 +113,10 @@ test('D1 拒絕提交時不留下新筆記或新索引，重試成功才更新�
   const rejectInsert = `reject_insert_${newId.replaceAll('-', '')}`;
   const cue = page.getByRole('textbox', { name: '提示題' });
   try {
-    runFixtureSql(`CREATE TRIGGER ${rejectUpdate} AFTER UPDATE ON notes WHEN NEW.id = '${id}'
+    // Inject failures after SQLite writes, so the public APIs exercise rollback.
+    fixtureD1(`CREATE TRIGGER ${rejectUpdate} AFTER UPDATE ON notes WHEN NEW.id = '${id}'
       BEGIN SELECT RAISE(ABORT, 'fixture rejects update'); END;`);
-    runFixtureSql(`CREATE TRIGGER ${rejectInsert} AFTER INSERT ON notes WHEN NEW.id = '${newId}'
+    fixtureD1(`CREATE TRIGGER ${rejectInsert} AFTER INSERT ON notes WHEN NEW.id = '${newId}'
       BEGIN SELECT RAISE(ABORT, 'fixture rejects insert'); END;`);
 
     const rejected = page.waitForResponse((response) =>
@@ -136,7 +137,7 @@ test('D1 拒絕提交時不留下新筆記或新索引，重試成功才更新�
     expect((await request.get(`/api/notes/${newId}`, { headers })).status()).toBe(404);
     expect((await candidates(newQuery)).map((note) => note.id)).not.toContain(newId);
   } finally {
-    runFixtureSql(`DROP TRIGGER IF EXISTS ${rejectUpdate}; DROP TRIGGER IF EXISTS ${rejectInsert};`);
+    fixtureD1(`DROP TRIGGER IF EXISTS ${rejectUpdate}; DROP TRIGGER IF EXISTS ${rejectInsert};`);
   }
 
   await page.getByRole('button', { name: '重試儲存' }).click();
@@ -147,11 +148,3 @@ test('D1 拒絕提交時不留下新筆記或新索引，重試成功才更新�
   await search(page, updated);
   await expect(open(page, id)).toContainText('版本 2');
 });
-
-function runFixtureSql(sql: string) {
-  // Inject a failure after SQLite writes the row, so the public APIs exercise rollback.
-  execFileSync('wrangler', [
-    'd1', 'execute', 'DB', '--local', '--config', 'tests/harness/wrangler.toml',
-    '--persist-to', process.env.UTOMIND_FIXTURE_STATE!, '--command', sql,
-  ], { env: { ...process.env, WRANGLER_SEND_METRICS: 'false' } });
-}

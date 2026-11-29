@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { fixtureD1 } from '../harness/d1';
 import { createDecipheriv, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { stripVTControlCharacters } from 'node:util';
@@ -152,10 +152,7 @@ test('公式、清單與表格可加密儲存、重開並再編輯，明文留�
   await expect(open).toBeVisible();
 
   // D1 and log inspection verify a required privacy property of the live local Worker.
-  const dump = execFileSync('wrangler', [
-    'd1', 'execute', 'DB', '--local', '--config', 'tests/harness/wrangler.toml',
-    '--persist-to', process.env.UTOMIND_FIXTURE_STATE!, '--json', '--command', 'SELECT * FROM notes',
-  ], { encoding: 'utf8', env: { ...process.env, WRANGLER_SEND_METRICS: 'false' } });
+  const dump = fixtureD1('SELECT * FROM notes');
   const rows: { id: string; version: number; envelope: string; search_index: string }[] = JSON.parse(dump)[0].results;
   const stored = rows.find((row) => row.id === id);
   expect(stored?.version).toBe(version);

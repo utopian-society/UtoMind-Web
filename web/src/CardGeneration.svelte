@@ -2,12 +2,13 @@
   import { onDestroy, untrack } from 'svelte';
   import AiConnectionSettings from './AiConnectionSettings.svelte';
   import CardEditor from './CardEditor.svelte';
+  import CardSourceEditor from './CardSourceEditor.svelte';
   import SavedCardEditor from './SavedCardEditor.svelte';
   import type { AiSettingsRepository } from './lib/ai-settings';
-  import { hasCardContent, type CardDocument, type CardSides } from './lib/card-content';
+  import { hasCardContent, type CardSides } from './lib/card-content';
   import {
-    buildCardDocument, commitWithCardSource, evaluateCardReply, formatCardPrompt, InvalidCardReplyError,
-    loadCardRewriteSource, loadCardSource, StaleCardSourceError, type CardDraft, type CardSource,
+    buildCardDocument, cardSourceOptions, commitWithCardSource, evaluateCardReply, formatCardPrompt, InvalidCardReplyError,
+    loadCardRewriteSource, loadCardSource, StaleCardSourceError, type CardDraft, type CardQuote, type CardRewriteSource, type CardSource,
   } from './lib/card-generation';
   import { CardAlreadyExistsError, CardChangedError, NotebookChangedError, type CardRepository, type SavedCard } from './lib/cards';
   import type { NoteRepository } from './lib/notes';
@@ -15,7 +16,7 @@
 
   type Rewrite = Readonly<{
     card: SavedCard;
-    source: CardSource;
+    source: CardRewriteSource;
     onadopt: (card: SavedCard) => Promise<void>;
     oncancel: () => void;
   }>;
@@ -30,10 +31,11 @@
   let apiMode = $state(false);
   let source = $state.raw<CardSource | null>(untrack(() => rewrite?.source ?? null));
   const prompt = $derived(source ? formatCardPrompt(source) : '');
+  const sourceOptions = $derived(source ? cardSourceOptions(source) : []);
   const heading = $derived(rewrite ? 'AI 建議改寫' : '產生候選卡片');
   let reply = $state('');
   let candidates = $state.raw<Candidate[]>([]);
-  let replacement = $state.raw<CardDocument | null>(null);
+  let replacement = $state.raw<CardDraft | null>(null);
   let sourceStale = $state(false);
   let busy = $state(false);
   let notice = $state('');
@@ -98,9 +100,7 @@
     const drafts = await evaluateCardReply(notes, current, text);
     if (lifetime.signal.aborted) return;
     if (rewrite) {
-      const document = drafts[0] ? await buildCardDocument(drafts[0], current) : null;
-      if (lifetime.signal.aborted) return;
-      replacement = document;
+      replacement = drafts[0] ?? null;
       if (!replacement) notice = '回覆未提出改寫建議。';
       return;
     }
@@ -166,8 +166,12 @@
     }
   }
 
-  function edit(id: string, sides: CardSides) {
-    candidates = candidates.map((candidate) => candidate.id === id ? { ...candidate, ...sides } : candidate);
+  function edit(id: string, changes: Partial<CardDraft>) {
+    candidates = candidates.map((candidate) => candidate.id === id ? { ...candidate, ...changes } : candidate);
+  }
+
+  function editReplacementSources(sources: readonly CardQuote[]) {
+    if (replacement) replacement = { ...replacement, sources };
   }
 
   function skip(id: string) {
@@ -198,13 +202,14 @@
     }
   }
 
-  async function adopt(document: CardDocument, resetProgress: boolean) {
-    if (!rewrite || !source || busy || sourceStale) return;
+  async function adopt(sides: CardSides, resetProgress: boolean) {
+    if (!rewrite || !source || !replacement || busy || sourceStale) return;
     const { card, onadopt } = rewrite;
     busy = true;
     notice = '';
     error = '';
     try {
+      const document = await buildCardDocument({ ...sides, sources: replacement.sources }, source);
       const metadata = await commitWithCardSource(notes, source, (notebookGeneration) => cards.update(card, document, {
         notebookGeneration,
         resetScheduleVersion: resetProgress ? card.scheduleVersion : undefined,
@@ -260,6 +265,7 @@
     {#if replacement}
       <article aria-label="改寫建議">
         <h3>改寫建議</h3>
+        <CardSourceEditor options={sourceOptions} sources={replacement.sources} disabled={busy || sourceStale} onedit={editReplacementSources} />
         <SavedCardEditor
           initial={replacement}
           saving={busy}
@@ -267,7 +273,7 @@
           oncancel={rewrite.oncancel}
           submitLabel="採用改寫"
           cancelLabel="放棄改寫"
-          submitDisabled={sourceStale}
+          submitDisabled={sourceStale || replacement.sources.length === 0}
         />
       </article>
     {:else}
@@ -279,13 +285,14 @@
       <h3>候選卡片 {index + 1}</h3>
       <fieldset disabled={busy}>
         <CardEditor value={candidate} onedit={(next) => edit(candidate.id, next)} />
+        <CardSourceEditor options={sourceOptions} sources={candidate.sources} onedit={(sources) => edit(candidate.id, { sources })} />
         <div class="actions">
           <button type="button" class="secondary-button" onclick={() => skip(candidate.id)}>略過</button>
           <button
             type="button"
             class="primary-button"
             onclick={() => accept(candidate)}
-            disabled={!hasCardContent(candidate.front) || !hasCardContent(candidate.back)}
+            disabled={candidate.sources.length === 0 || !hasCardContent(candidate.front) || !hasCardContent(candidate.back)}
           >認收</button>
         </div>
       </fieldset>
