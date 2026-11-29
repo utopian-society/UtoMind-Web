@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 
 const wrangler = fileURLToPath(new URL("../node_modules/wrangler/bin/wrangler.js", import.meta.url));
 const config = process.argv[2] ?? ".cloud.toml";
-const child = spawn(process.execPath, [wrangler, "tail", "--format", "json", "--method", "POST", "--config", config], {
+const child = spawn(process.execPath, [wrangler, "tail", "--format", "json", "--config", config], {
   stdio: ["ignore", "pipe", "ignore"], env: { ...process.env, WRANGLER_SEND_METRICS: "false" },
 });
 for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => child.kill("SIGTERM"));
@@ -22,10 +22,10 @@ const marker = /^opaque-lab isolate=([0-9a-f]{24}) first=([01])$/;
 
 function extract(entry) {
   const request = entry.event?.request;
-  if (!request?.url || !Number.isFinite(entry.eventTimestamp)) return;
+  if (request?.method !== "POST" || !request.url || !Number.isFinite(entry.eventTimestamp)) return;
   const url = new URL(request.url);
   const sample = url.searchParams.get("sample");
-  if (!requestPath.test(url.pathname) || !uuid.test(sample)) return;
+  if (!requestPath.test(url.pathname)) return;
   const messages = entry.logs?.flatMap((log) => log.message) ?? [];
   const isolate = messages.find((message) => typeof message === "string" && marker.test(message))?.match(marker);
   const version = entry.scriptVersion?.id;
@@ -33,10 +33,10 @@ function extract(entry) {
   const edge = request.cf?.colo;
   const header = request.headers?.authorization;
   console.log(JSON.stringify({
-    utc: new Date(entry.eventTimestamp).toISOString(), sample, path: url.pathname,
+    utc: new Date(entry.eventTimestamp).toISOString(), sample: uuid.test(sample) ? sample : null, path: url.pathname,
     version: uuid.test(version) ? version : null,
     edge_location: /^[A-Z]{3}$/.test(edge) ? edge : null,
-    ray: /^[0-9a-f]+-[A-Z]{3}$/.test(ray) ? ray : null,
+    ray: /^[0-9a-f]+(?:-[A-Z]{3})?$/.test(ray) ? ray : null,
     outcome: typeof entry.outcome === "string" && /^[a-zA-Z]+$/.test(entry.outcome) ? entry.outcome : null,
     http: entry.event.response?.status ?? null,
     isolate: isolate?.[1] ?? null, first: isolate ? Number(isolate[2]) : null,
