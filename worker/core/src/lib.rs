@@ -1,3 +1,4 @@
+mod ai_relay;
 mod ai_settings;
 mod cards;
 mod courses;
@@ -19,8 +20,11 @@ pub async fn serve_workspace(
     now: impl FnOnce() -> u64,
 ) -> Result<Response> {
     let result = match owner {
-        Some(owner) if request.path() == ai_settings::PATH => {
+        Some(owner) if ai_settings::matches(&request.path()) => {
             ai_settings::route(request, env, owner).await
+        }
+        Some(owner) if ai_relay::matches(&request.path()) => {
+            ai_relay::route(request, env, owner).await
         }
         Some(owner) if cards::matches(&request.path()) => {
             cards::route(request, env, owner, now).await

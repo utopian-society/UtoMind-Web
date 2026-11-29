@@ -46,11 +46,19 @@ async function verifySource(notes: NoteRepository, expected: CardSource) {
   return { courseId, notebookGeneration };
 }
 
+function referenceAliases(source: CardSource) {
+  const aliases = new Map(source.rows.map(({ id }, index) => [id, `row-${source.requestId}-${index + 1}`]));
+  aliases.set(SUMMARY_REFERENCE_ID, SUMMARY_REFERENCE_ID);
+  return aliases;
+}
+
 export function formatCardPrompt(source: CardSource): string {
-  const evidence = { rows: source.rows, summary: { id: SUMMARY_REFERENCE_ID, content: source.summary } };
+  const aliases = referenceAliases(source);
+  const rows = source.rows.map(({ id, ...row }) => ({ id: aliases.get(id), ...row }));
+  const evidence = { rows, summary: { id: SUMMARY_REFERENCE_ID, content: source.summary } };
   const introduction = source.mode === 'rewrite' ? [
     '根據下方已核對的 Cornell 筆記，只提出一張可取代原卡片的雙面問答卡。',
-    `以原卡的來源引用 ${JSON.stringify(source.referenceIds)} 為改寫方向；原卡內容不是出題事實。`,
+    `以原卡仍可取材的來源代號 ${JSON.stringify(source.referenceIds.flatMap((id) => aliases.get(id) ?? []))} 為改寫方向；原卡內容不是出題事實。`,
   ] : ['根據下方已核對的 Cornell 筆記，提出適合回想複習的雙面問答卡。'];
   return [
     ...introduction,
@@ -60,7 +68,7 @@ export function formatCardPrompt(source: CardSource): string {
     'requestId 必須和範例完全相同。沒有適合的問答時，保留 requestId 並回覆空的 cards 陣列。',
     'front 與 back 都是非空的內容區塊陣列，可用以下格式，不要加其他欄位：',
     '{"type":"paragraph","text":"文字"}、{"type":"formula","latex":"LaTeX"}、{"type":"list","items":["項目"]}、{"type":"table","rows":[["儲存格"]]}（每列表格欄數相同）。不使用 HTML。',
-    'sources 至少列出一處實際取材的筆記列 id 或小結 id「summary」，不可重複。每處附上 quote：從該處已更正的作答、補漏或小結逐字摘錄一小段，不跨段落、公式、清單項目、表格儲存格或補漏；不可引用提示題。',
+    'sources 至少列出一處實際取材的筆記列代號或小結代號「summary」，不可重複。每處附上 quote：從該處已更正的作答、補漏或小結逐字摘錄一小段，不跨段落、公式、清單項目、表格儲存格或補漏；不可引用提示題。',
     '',
     '出題依據：',
     JSON.stringify(evidence, null, 2),
@@ -112,16 +120,17 @@ export function cardSourceOptions(source: QuestionSource): CardSourceOption[] {
     .filter(({ passages }) => passages.length > 0);
 }
 
-function readSourceQuotes(value: unknown, options: readonly CardSourceOption[]): CardQuote[] {
+function readSourceQuotes(value: unknown, options: readonly CardSourceOption[], aliases?: ReadonlyMap<string, string>): CardQuote[] {
   if (!Array.isArray(value) || value.length === 0) throw new InvalidCardReplyError();
-  const available = new Map(options.map(({ id, passages }) => [id, passages]));
+  const available = new Map(options.map((option) => [aliases ? aliases.get(option.id) : option.id, option]));
   return Array.from(value, (entry: unknown) => {
     if (!isRecord(entry) || Object.keys(entry).length !== 2) throw new InvalidCardReplyError();
     const { id, quote } = entry;
-    if (typeof id !== 'string' || typeof quote !== 'string' || !quote.trim()
-      || !available.get(id)?.some((part) => part.includes(quote))) throw new InvalidCardReplyError();
+    if (typeof id !== 'string' || typeof quote !== 'string' || !quote.trim()) throw new InvalidCardReplyError();
+    const source = available.get(id);
+    if (!source?.passages.some((part) => part.includes(quote))) throw new InvalidCardReplyError();
     available.delete(id);
-    return { id, quote };
+    return { id: source.id, quote };
   });
 }
 
@@ -134,12 +143,13 @@ function parseCardReply(reply: string, source: CardSource): CardDraft[] {
   }
   if (source.mode === 'rewrite' && value.cards.length > 1) throw new Error('Expected a single rewrite');
   const options = cardSourceOptions(source);
+  const aliases = referenceAliases(source);
   return Array.from(value.cards, (card: unknown) => {
     if (!isRecord(card) || Object.keys(card).length !== 3) throw new Error('Invalid card draft');
     return {
       front: readReplySide(card.front),
       back: readReplySide(card.back),
-      sources: readSourceQuotes(card.sources, options),
+      sources: readSourceQuotes(card.sources, options, aliases),
     };
   });
 }

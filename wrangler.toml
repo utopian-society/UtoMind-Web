@@ -1,6 +1,23 @@
 name = "utomind-web"
 main = "worker/build/worker/shim.mjs"
 compatibility_date = "2026-11-23"
+compatibility_flags = ["global_fetch_strictly_public", "cache_option_overrides_cache_control"]
+preview_urls = false
+
+[vars]
+# Keep disabled until the authorized Workers Free acceptance verifies public egress.
+AI_RELAY_ENABLED = "false"
+AI_RELAY_APP_HOSTS = ""
+
+[observability]
+enabled = false
+
+[observability.logs]
+enabled = false
+invocation_logs = false
+
+[observability.traces]
+enabled = false
 
 [assets]
 directory = ".artifacts/web"
