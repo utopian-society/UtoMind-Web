@@ -5,6 +5,7 @@
   "engines": { "node": "^24.0.0" },
   "scripts": {
     "build": "vite build",
+    "build:deploy": "UTOMIND_PUBLISH_SOURCE=1 npm run build && npm run build:worker",
     "build:worker": "cd worker && worker-build --release --locked",
     "check": "svelte-check --tsconfig ./tsconfig.json",
     "db:migrate": "WRANGLER_SEND_METRICS=false wrangler d1 migrations apply DB --local --persist-to \"${UTOMIND_EDGE_STATE:-.artifacts/edge-state}\"",
