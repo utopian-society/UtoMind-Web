@@ -1,7 +1,7 @@
 mod store;
 
 use crate::VerifiedOwner;
-use crate::http::{ApiResult, Envelope, Problem, is_uuid_v4, read_json};
+use crate::http::{ApiResult, Envelope, MAX_SAFE_JS_INTEGER, Problem, is_uuid_v4, read_json};
 use serde::Deserialize;
 use serde_json::json;
 use store::NoteStore;
@@ -14,6 +14,7 @@ const BLOOM_BITS: u16 = 16_384;
 const BLOOM_DIGITS: usize = BLOOM_BITS as usize / 4;
 const MAX_WRITE_BYTES: usize = 256 * 1024 + BLOOM_DIGITS + 32;
 const MAX_SEARCH_BYTES: usize = 4 * 1024;
+const MAX_DELETE_BYTES: usize = 256;
 const MAX_QUERY_POSITIONS: usize = 32 * 4;
 
 #[derive(Deserialize)]
@@ -23,6 +24,12 @@ struct NoteWrite {
     nonce: String,
     ciphertext: String,
     search_index: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct NoteDelete {
+    base_version: u64,
 }
 
 #[derive(Deserialize)]
@@ -100,10 +107,25 @@ pub(crate) async fn route(
             }
             let version = NoteStore::new(env.d1("DB")?)
                 .save(id, &envelope, search_index)
-                .await?;
+                .await?
+                .ok_or(Problem::NoteChanged)?;
             Ok(Response::from_json(&version)?)
         }
-        _ => Err(Problem::MethodNotAllowed("GET, PUT")),
+        Method::Delete => {
+            let deletion: NoteDelete =
+                read_json(&mut request, MAX_DELETE_BYTES, Problem::InvalidNoteVersion).await?;
+            if !(1..=MAX_SAFE_JS_INTEGER).contains(&deletion.base_version) {
+                return Err(Problem::InvalidNoteVersion);
+            }
+            let removed = NoteStore::new(env.d1("DB")?)
+                .remove(id, deletion.base_version)
+                .await?;
+            if !removed {
+                return Err(Problem::NoteChanged);
+            }
+            Ok(Response::empty()?.with_status(204))
+        }
+        _ => Err(Problem::MethodNotAllowed("GET, PUT, DELETE")),
     }
 }
 

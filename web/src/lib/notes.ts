@@ -15,6 +15,7 @@ export interface NoteRepository {
   load(id: string): Promise<SavedNote>;
   load(id: string, options: SnapshotOptions): Promise<NoteSnapshot>;
   save(id: string, document: CornellNote): Promise<NoteVersion>;
+  remove(note: NoteVersion): Promise<void>;
 }
 
 export class NotesRequestError extends Error {
@@ -128,6 +129,14 @@ export function createNoteRepository(
       }));
       if (version.id !== id) throw new Error('Note response does not match');
       return version;
+    },
+
+    async remove({ id, version }) {
+      await readResponse(notePath(id), {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ baseVersion: version }),
+      });
     },
   };
 }

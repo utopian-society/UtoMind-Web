@@ -19,9 +19,11 @@ test('正式入口未登入時鎖住筆記，測試憑證也不能讀寫', async
   expect((await request.get('/api/notes', { headers })).status()).toBe(401);
   expect((await request.get(path, { headers })).status()).toBe(401);
   expect((await request.put(path, { headers, data: {} })).status()).toBe(401);
+  expect((await request.delete(path, { headers, data: { baseVersion: 1 } })).status()).toBe(401);
   expect((await request.post('/api/notes/search', { headers, data: { positions: [1] } })).status()).toBe(401);
   expect((await request.get('/api/cards', { headers })).status()).toBe(401);
   expect((await request.put(`/api/cards/${randomUUID()}`, { headers, data: {} })).status()).toBe(401);
+  expect((await request.patch(`/api/cards/${randomUUID()}`, { headers, data: {} })).status()).toBe(401);
   expect((await request.get('/api/cards/due', { headers })).status()).toBe(401);
   expect((await request.post(`/api/cards/${randomUUID()}/review`, {
     headers, data: { scheduleVersion: 0, rating: 'again' },

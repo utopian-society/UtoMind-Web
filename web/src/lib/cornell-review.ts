@@ -20,6 +20,11 @@ type QuestionContent = Readonly<{
   summary: readonly QuestionBlock[];
 }>;
 
+export type ComparableQuestionContent = Readonly<{
+  rows: readonly (QuestionRow | Readonly<{ id: string; unresolved: CornellRow }>)[];
+  summary: QuestionContent['summary'];
+}>;
+
 export type QuestionSource = QuestionContent & Readonly<{ noteId: string; version: number }>;
 
 function hasText(text: string): boolean {
@@ -130,16 +135,32 @@ export function reviewCornellNote(document: CornellNote) {
   return { ...review, rows: rows.map((row) => row.review) };
 }
 
+function questionRow(row: CornellRow, byTarget: Map<string, LocatedCorrection[]>): QuestionRow {
+  return {
+    id: row.id,
+    cue: questionField(row.cue),
+    recall: questionField(row.recall, byTarget),
+    supplements: row.corrections.filter(({ selection }) => selection === null).map(({ text }) => text),
+  };
+}
+
 function questionContent(document: CornellNote): QuestionContent | null {
   const { rows, ready } = inspectCornellNote(document);
   if (!ready) return null;
   return {
-    rows: rows.filter(({ review }) => !review.blank).map(({ row, byTarget }) => ({
-      id: row.id,
-      cue: questionField(row.cue),
-      recall: questionField(row.recall, byTarget),
-      supplements: row.corrections.filter(({ selection }) => selection === null).map(({ text }) => text),
-    })),
+    rows: rows.filter(({ review }) => !review.blank).map(({ row, byTarget }) => questionRow(row, byTarget)),
+    summary: questionField(document.summary),
+  };
+}
+
+/** Compare saved references independently, even when the note is not ready for generation. */
+export function getComparableQuestionContent(document: CornellNote): ComparableQuestionContent {
+  const { rows } = inspectCornellNote(document);
+  return {
+    rows: rows.filter(({ review }) => !review.blank).map(({ row, review, byTarget }) =>
+      review.unfilled || review.unresolved.size > 0
+        ? { id: row.id, unresolved: row }
+        : questionRow(row, byTarget)),
     summary: questionField(document.summary),
   };
 }

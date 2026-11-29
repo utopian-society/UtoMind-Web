@@ -6,12 +6,13 @@
   import { createNoteAutosave, type SaveStatus } from './lib/autosave';
   import { newCornellRow, type CornellNote, type CornellRow } from './lib/cornell';
   import { confirmCornellNote, reviewCornellNote, reviseCornellNote } from './lib/cornell-review';
-  import type { NoteRepository } from './lib/notes';
+  import { NotesRequestError, type NoteRepository } from './lib/notes';
   import { newContentBlock, type ContentBlockType, type StructuredContent } from './lib/structured-content';
 
-  let { initial, save, onclose, cardGeneration }: {
+  let { initial, save, remove, onclose, cardGeneration }: {
     initial: { id: string; version: number | null; document: CornellNote };
     save: NoteRepository['save'];
+    remove: NoteRepository['remove'];
     onclose: () => void;
     cardGeneration?: Snippet<[string]>;
   } = $props();
@@ -21,6 +22,8 @@
   let status = $state<SaveStatus>({ phase: 'idle', version: startingPoint.version });
   let leaving = $state(false);
   let confirming = $state(false);
+  let deleting = $state(false);
+  let deletionError = $state('');
   let wasCompleted = $state(startingPoint.document.confirmation !== null);
   const review = $derived(reviewCornellNote(document));
 
@@ -105,9 +108,27 @@
     leaving = false;
     if (saved) onclose();
   }
+
+  async function deleteNote() {
+    const { phase, version } = status;
+    if (phase !== 'idle' || version === null || leaving || confirming || deleting) return;
+    if (!window.confirm('確定刪除這份筆記？已認收的卡片和複習進度會保留。')) return;
+    deleting = true;
+    deletionError = '';
+    try {
+      await remove({ id: startingPoint.id, version });
+      onclose();
+    } catch (error) {
+      deletionError = error instanceof NotesRequestError && error.status === 409
+        ? '筆記已變更或刪除。請返回列表重新確認。'
+        : '無法刪除筆記，請重試。';
+    } finally {
+      deleting = false;
+    }
+  }
 </script>
 
-<button type="button" class="back-link" onclick={close} disabled={leaving || confirming}>← 返回筆記列表</button>
+<button type="button" class="back-link" onclick={close} disabled={leaving || confirming || deleting}>← 返回筆記列表</button>
 <header class="section-header">
   <div>
     <p class="eyebrow">知識學習</p>
@@ -125,8 +146,17 @@
     {#if status.phase === 'error'}
       <button type="button" class="secondary-button" onclick={() => autosave.flush()}>重試儲存</button>
     {/if}
+    {#if status.version !== null}
+      <button
+        type="button"
+        class="secondary-button delete-note"
+        onclick={deleteNote}
+        disabled={status.phase !== 'idle' || leaving || confirming || deleting}
+      >刪除筆記</button>
+    {/if}
   </div>
 </header>
+{#if deletionError}<p role="alert" class="delete-note">{deletionError}</p>{/if}
 
 {#snippet noteField(address: ContentFieldAddress, content: StructuredContent)}
   <div data-note-field={address.field}>
@@ -139,7 +169,7 @@
   </div>
 {/snippet}
 
-<div class="editor" bind:this={editor}>
+<div class="editor" bind:this={editor} inert={deleting}>
   <ContentToolbar target={targetLabel} oninsert={insertBlock} />
   <ol class="learning-guide" aria-label="筆記引導">
     <li><strong>寫提示題</strong> 想一個值得回想的問題。</li>
@@ -199,7 +229,9 @@
 </div>
 
 {#if status.phase === 'idle' && status.version !== null && document.confirmation !== null}
-  {@render cardGeneration?.(startingPoint.id)}
+  <div inert={deleting}>
+    {@render cardGeneration?.(startingPoint.id)}
+  </div>
 {/if}
 
 <style>
@@ -209,6 +241,7 @@
 
   .save-feedback span { font-size: 0.9rem; color: var(--green-ink); }
   .save-feedback span.error { color: var(--coral-ink); }
+  .delete-note { color: var(--coral-ink); }
 
   .note-row, [data-note-field='summary'] {
     min-width: 0;
