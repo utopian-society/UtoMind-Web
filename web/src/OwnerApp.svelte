@@ -11,18 +11,22 @@
     getOwnerSession, initializeOwner, OwnerAuthError, revokeOwnerSession, signInOwner,
     type OwnerSessionStatus, type SignedInOwner,
   } from './lib/owner-session';
+  import { forgetTrustedBrowser, trustBrowser, unlockTrustedBrowser } from './lib/trusted-browser';
   import type { WorkspaceRequest } from './lib/workspace-request';
   import { watchWorkspace, type ConnectWorkspace } from './lib/workspace-sync';
 
   let session = $state.raw<OwnerSessionStatus>();
   let workspace = $state.raw<ReturnType<typeof workspaceFor>>();
+  let browserTrusted = $state(false);
   let busy = $state(false);
   let error = $state('');
 
   function forgetSession(current: SignedInOwner) {
     if (session !== current) return;
     workspace = undefined;
+    browserTrusted = false;
     session = { state: 'signedOut', parameters: current.parameters };
+    void forgetTrustedBrowser().catch(() => {});
   }
 
   function workspaceFor(current: SignedInOwner, keys: ContentKeys) {
@@ -41,11 +45,28 @@
     };
   }
 
-  async function checkSession() {
+  async function confirmSession() {
+    let current: OwnerSessionStatus | undefined;
+    try {
+      current = await getOwnerSession();
+      return current;
+    } finally {
+      if (current?.state !== 'signedIn') await forgetTrustedBrowser().catch(() => {});
+    }
+  }
+
+  async function checkSession(allowTrustedUnlock = false) {
     busy = true;
     error = '';
     try {
-      const current = await getOwnerSession();
+      const current = await confirmSession();
+      if (allowTrustedUnlock && current.state === 'signedIn') {
+        const keys = await unlockTrustedBrowser(current);
+        if (keys) {
+          browserTrusted = true;
+          workspace = workspaceFor(current, keys);
+        }
+      }
       session = current;
       return current;
     } catch {
@@ -55,7 +76,7 @@
     }
   }
 
-  onMount(() => { void checkSession(); });
+  onMount(() => { void checkSession(true); });
 
   async function submit(event: SubmitEvent) {
     event.preventDefault();
@@ -64,6 +85,7 @@
     const fields = new FormData(form);
     const credential = String(fields.get('bootstrap') ?? '');
     const passphrase = String(fields.get('passphrase') ?? '');
+    const remember = fields.has('trust-browser');
     form.reset();
 
     const startingState = session.state;
@@ -75,7 +97,7 @@
     busy = true;
     try {
       if (session.state === 'signedIn') {
-        session = await getOwnerSession();
+        session = await confirmSession();
         if (session.state === 'uninitialized') {
           error = '擁有者尚未初始化。';
           return;
@@ -90,7 +112,12 @@
         session = await signInOwner(loginHash);
       }
       const current = session;
-      const keys = await unlockDataKey(wrappingKey, current.envelope);
+      const keys = await unlockDataKey(wrappingKey, current.envelope, remember ? async (bytes) => {
+        browserTrusted = await trustBrowser(current, bytes).catch(() => false);
+        if (!browserTrusted) {
+          error = '無法儲存此設定檔的信任；下次仍須輸入主密語。';
+        }
+      } : undefined);
       if (session === current) workspace = workspaceFor(current, keys);
     } catch (failure) {
       if (failure instanceof OwnerAuthError && failure.status === 409 && startingState === 'uninitialized') {
@@ -108,13 +135,29 @@
     }
   }
 
+  async function revokeBrowserTrust() {
+    if (busy) return;
+    busy = true;
+    error = '';
+    try {
+      await forgetTrustedBrowser();
+      browserTrusted = false;
+    } catch {
+      error = '無法完全移除此設定檔的信任資料，請重試。';
+    } finally {
+      busy = false;
+    }
+  }
+
   async function signOut() {
     if (busy || session?.state !== 'signedIn') return;
     const current = session;
     busy = true;
     error = '';
     workspace = undefined;
+    browserTrusted = false;
     try {
+      await forgetTrustedBrowser().catch(() => {});
       await revokeOwnerSession();
       forgetSession(current);
     } catch {
@@ -127,7 +170,13 @@
 
 {#snippet accountControls()}
   {#if session?.state === 'signedIn'}
-    <button type="button" class="secondary-button" disabled={busy} onclick={signOut}>登出</button>
+    <div class="account-controls">
+      {#if workspace && error}<span class="error" role="alert">{error}</span>{/if}
+      {#if browserTrusted}
+        <button type="button" class="secondary-button" disabled={busy} onclick={revokeBrowserTrust}>取消信任此設定檔</button>
+      {/if}
+      <button type="button" class="secondary-button" disabled={busy} onclick={signOut}>登出</button>
+    </div>
   {:else}
     <span class="site-caption">個人工作台</span>
   {/if}
@@ -145,6 +194,14 @@
           <label>初始化憑證 <input type="password" name="bootstrap" autocomplete="off" required /></label>
         {/if}
         <label>主密語 <input type="password" name="passphrase" autocomplete={initializing ? 'new-password' : 'current-password'} required /></label>
+        <div>
+          <label class="trust-choice">
+            <input type="checkbox" name="trust-browser" aria-describedby="trust-browser-details" /> 信任此瀏覽器設定檔
+          </label>
+          <p id="trust-browser-details">
+            在 30 天登入有效期內，同一瀏覽器設定檔重開可自動解鎖。能使用此設定檔的人可能讀到內容；信任不提供額外的硬體或磁碟保護。
+          </p>
+        </div>
         <button type="submit" class="primary-button" disabled={busy}>
           {initializing ? '初始化擁有者' : session.state === 'signedIn' ? '解鎖' : '登入並解鎖'}
         </button>
@@ -152,7 +209,7 @@
     {:else if busy}
       <p role="status">正在確認登入狀態…</p>
     {:else}
-      <button type="button" class="secondary-button" onclick={checkSession}>重試</button>
+      <button type="button" class="secondary-button" onclick={() => checkSession()}>重試</button>
     {/if}
     {#if error}<p class="error" role="alert">{error}</p>{/if}
   </div>
@@ -165,6 +222,8 @@
   form, label { display: grid; gap: 0.55rem; }
   form { gap: 1rem; justify-items: start; }
   label { width: 100%; font-weight: 650; }
-  input { padding: 0.55rem 0.75rem; font: inherit; border: 1px solid var(--edge); border-radius: 0.55rem; }
+  input[type='password'] { padding: 0.55rem 0.75rem; font: inherit; border: 1px solid var(--edge); border-radius: 0.55rem; }
+  .trust-choice, .account-controls { display: flex; align-items: center; gap: 0.55rem; }
+  #trust-browser-details { margin: 0.3rem 0 0; }
   .error { color: var(--coral-ink); }
 </style>
