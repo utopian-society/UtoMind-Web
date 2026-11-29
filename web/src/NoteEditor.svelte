@@ -1,8 +1,11 @@
 <script lang="ts">
-  import { onDestroy, untrack } from 'svelte';
+  import { onDestroy, tick, untrack } from 'svelte';
+  import ContentField from './ContentField.svelte';
+  import ContentToolbar from './ContentToolbar.svelte';
   import { createNoteAutosave, type SaveStatus } from './lib/autosave';
   import { newCornellRow, type CornellNote } from './lib/cornell';
   import type { NoteRepository } from './lib/notes';
+  import { newContentBlock, type ContentBlockType, type StructuredContent } from './lib/structured-content';
 
   let { initial, save, onclose }: {
     initial: { id: string; version: number | null; document: CornellNote };
@@ -14,6 +17,18 @@
   let document = $state.raw(startingPoint.document);
   let status = $state<SaveStatus>({ phase: 'idle', version: startingPoint.version });
   let leaving = $state(false);
+
+  type ContentFieldAddress = { rowId: string; field: 'cue' | 'recall' } | { field: 'summary' };
+  const fieldLabels = { cue: '提示題', recall: '回想作答', summary: '全篇小結' };
+  let target = $state<ContentFieldAddress & { blockId?: string }>({ rowId: startingPoint.document.rows[0].id, field: 'recall' });
+  let targetLabel = $derived.by(() => {
+    const address = target;
+    const label = fieldLabels[address.field];
+    if (address.field === 'summary') return label;
+    const rowNumber = document.rows.findIndex((row) => row.id === address.rowId) + 1;
+    return `筆記列 ${rowNumber} · ${label}`;
+  });
+  let editor: HTMLDivElement;
 
   const autosave = createNoteAutosave(startingPoint.version, (snapshot) => save(startingPoint.id, snapshot), (next) => {
     status = next;
@@ -35,9 +50,28 @@
     autosave.edit(next);
   }
 
-  function editRow(id: string, field: 'cue' | 'recall', value: string) {
-    const rows = document.rows.map((row) => row.id === id ? { ...row, [field]: value } : row);
-    edit({ ...document, rows });
+  function editField(address: ContentFieldAddress, content: StructuredContent) {
+    if (address.field === 'summary') {
+      edit({ ...document, summary: content });
+    } else {
+      const rows = document.rows.map((row) => row.id === address.rowId ? { ...row, [address.field]: content } : row);
+      edit({ ...document, rows });
+    }
+  }
+
+  async function insertBlock(type: ContentBlockType) {
+    const address = target;
+    const content = address.field === 'summary'
+      ? document.summary
+      : document.rows.find((row) => row.id === address.rowId)?.[address.field];
+    if (!content) return;
+
+    const block = newContentBlock(type);
+    const previous = content.findIndex(({ id }) => id === address.blockId);
+    const index = previous === -1 ? content.length : previous + 1;
+    editField(address, [...content.slice(0, index), block, ...content.slice(index)]);
+    await tick();
+    editor.querySelector<HTMLTextAreaElement>(`[data-content-block-id="${block.id}"] textarea`)?.focus();
   }
 
   async function close() {
@@ -69,20 +103,25 @@
   </div>
 </header>
 
-{#snippet textField(label: string, value: string, onedit: (value: string) => void)}
-  <label class="field">
-    <span>{label}</span>
-    <textarea {value} oninput={(event) => onedit(event.currentTarget.value)}></textarea>
-  </label>
+{#snippet noteField(address: ContentFieldAddress, content: StructuredContent)}
+  <div data-note-field={address.field}>
+    <ContentField
+      label={fieldLabels[address.field]}
+      {content}
+      onedit={(next) => editField(address, next)}
+      onactivate={(blockId) => target = { ...address, blockId }}
+    />
+  </div>
 {/snippet}
 
-<div class="editor">
+<div class="editor" bind:this={editor}>
+  <ContentToolbar target={targetLabel} oninsert={insertBlock} />
   {#each document.rows as row, index (row.id)}
-    <fieldset class="note-row">
+    <fieldset class="note-row" data-note-row-id={row.id}>
       <legend>筆記列 {index + 1}</legend>
       <div class="columns">
-        {@render textField('提示題', row.cue, (text) => editRow(row.id, 'cue', text))}
-        {@render textField('回想作答', row.recall, (text) => editRow(row.id, 'recall', text))}
+        {@render noteField({ rowId: row.id, field: 'cue' }, row.cue)}
+        {@render noteField({ rowId: row.id, field: 'recall' }, row.recall)}
       </div>
     </fieldset>
   {/each}
@@ -91,9 +130,7 @@
     class="secondary-button add-row"
     onclick={() => edit({ ...document, rows: [...document.rows, newCornellRow()] })}
   >新增筆記列</button>
-  <div class="summary">
-    {@render textField('全篇小結', document.summary, (summary) => edit({ ...document, summary }))}
-  </div>
+  {@render noteField({ field: 'summary' }, document.summary)}
 </div>
 
 <style>
@@ -104,7 +141,7 @@
   .save-feedback span { font-size: 0.9rem; color: var(--green-ink); }
   .save-feedback span.error { color: var(--coral-ink); }
 
-  .note-row, .summary {
+  .note-row, [data-note-field='summary'] {
     min-width: 0;
     margin: 0;
     padding: 1rem;
@@ -115,22 +152,7 @@
 
   legend { padding-inline: 0.55rem; color: var(--muted); font-size: 0.9rem; }
   .columns { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 7fr); gap: 1rem; }
-  .field { display: grid; gap: 0.55rem; color: var(--ink); font-size: 0.95rem; font-weight: 650; }
-
-  textarea {
-    width: 100%;
-    min-height: 7rem;
-    resize: vertical;
-    padding: 0.7rem;
-    color: var(--ink);
-    background: #fffaf1;
-    border: 1px solid var(--edge);
-    border-radius: 0.5rem;
-    font-weight: 400;
-    line-height: 1.55;
-  }
-
-  .columns .field:first-child textarea { background: #fff5f0; }
-  .summary textarea { background: #f3f8ed; }
+  [data-note-field='cue'] { --content-input-background: #fff5f0; }
+  [data-note-field='summary'] { --content-input-background: #f3f8ed; }
   .add-row { justify-self: start; }
 </style>
