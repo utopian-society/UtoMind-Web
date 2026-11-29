@@ -10,7 +10,7 @@ export class StaleCardSourceError extends Error {}
 export class InvalidCardReplyError extends Error {}
 
 async function readSourceSnapshot(notes: NoteRepository, noteId: string) {
-  const saved = await notes.load(noteId).catch((error: unknown) => {
+  const saved = await notes.load(noteId, { withNotebookGeneration: true }).catch((error: unknown) => {
     if (error instanceof NotesRequestError && error.status === 404) throw new StaleCardSourceError();
     throw error;
   });

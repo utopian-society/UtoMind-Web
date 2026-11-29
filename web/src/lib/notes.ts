@@ -6,12 +6,14 @@ import { requestWorkspace, type WorkspaceRequest } from './workspace-request';
 
 export type NoteVersion = Readonly<{ id: string; version: number }>;
 export type SavedNote = NoteVersion & Readonly<{ document: CornellNote }>;
-type LoadedNote = SavedNote & Readonly<{ notebookGeneration: number; envelopeNonce: string }>;
+type NoteSnapshot = SavedNote & Readonly<{ notebookGeneration: number; envelopeNonce: string }>;
+type SnapshotOptions = Readonly<{ withNotebookGeneration: true }>;
 
 export interface NoteRepository {
   list(): Promise<NoteVersion[]>;
   search(query: string): Promise<NoteVersion[]>;
-  load(id: string): Promise<LoadedNote>;
+  load(id: string): Promise<SavedNote>;
+  load(id: string, options: SnapshotOptions): Promise<NoteSnapshot>;
   save(id: string, document: CornellNote): Promise<NoteVersion>;
 }
 
@@ -61,6 +63,24 @@ export function createNoteRepository(
     return readCornellNote(await decryptJson(dataKey, `cornell-note:${id}`, envelope));
   }
 
+  async function load(id: string): Promise<SavedNote>;
+  async function load(id: string, options: SnapshotOptions): Promise<NoteSnapshot>;
+  async function load(id: string, options?: SnapshotOptions): Promise<SavedNote | NoteSnapshot> {
+    const response = await readResponse(notePath(id));
+    const stored = readStored(await response.json());
+    if (stored.id !== id) throw new Error('Note response does not match');
+    const document = await verifyCornellConfirmation(await readDocument(id, stored.envelope));
+    const note = { id, version: stored.version, document };
+    if (!options) return note;
+
+    const generationHeader = response.headers.get('X-UtoMind-Notebook-Generation');
+    const notebookGeneration = Number(generationHeader);
+    if (!generationHeader || !/^\d+$/.test(generationHeader) || !Number.isSafeInteger(notebookGeneration)) {
+      throw new Error('Invalid notebook generation');
+    }
+    return { ...note, notebookGeneration, envelopeNonce: readEncryptedEnvelope(stored.envelope).nonce };
+  }
+
   return {
     async list() {
       const result = await readJson('/api/notes');
@@ -92,19 +112,7 @@ export function createNoteRepository(
       return matches;
     },
 
-    async load(id) {
-      const response = await readResponse(notePath(id));
-      const generationHeader = response.headers.get('X-UtoMind-Notebook-Generation');
-      const notebookGeneration = Number(generationHeader);
-      if (!generationHeader || !/^\d+$/.test(generationHeader) || !Number.isSafeInteger(notebookGeneration)) {
-        throw new Error('Invalid notebook generation');
-      }
-      const stored = readStored(await response.json());
-      if (stored.id !== id) throw new Error('Note response does not match');
-      const envelope = readEncryptedEnvelope(stored.envelope);
-      const document = await verifyCornellConfirmation(await readDocument(id, envelope));
-      return { id, version: stored.version, document, notebookGeneration, envelopeNonce: envelope.nonce };
-    },
+    load,
 
     async save(id, document) {
       const path = notePath(id);
