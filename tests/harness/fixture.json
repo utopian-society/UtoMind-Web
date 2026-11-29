@@ -1,4 +1,5 @@
 {
   "token": "utomind-loopback-fixture-only",
-  "keySlot": "utomind.loopback.data-key"
+  "keySlot": "utomind.loopback.data-key",
+  "aiProviderHost": "provider-fixture.example"
 }

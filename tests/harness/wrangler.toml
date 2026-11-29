@@ -1,8 +1,13 @@
 name = "utomind-loopback-fixture"
 main = "worker/build/worker/shim.mjs"
 compatibility_date = "2026-11-23"
+compatibility_flags = ["global_fetch_strictly_public", "cache_option_overrides_cache_control"]
 workers_dev = false
 preview_urls = false
+
+[vars]
+AI_RELAY_ENABLED = "true"
+AI_RELAY_APP_HOSTS = "127.0.0.1,localhost,app-fixture.example"
 
 [assets]
 directory = "../../.artifacts/fixture-web"

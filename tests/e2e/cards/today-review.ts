@@ -6,8 +6,8 @@ import {
 
 export function registerTodayReview() {
   test('逐張認收的密文可跨裝置複習，評級只更新一次且可同日再到期', async ({ page, browser }) => {
-    const { noteId, rowId, requestId } = await startCardGeneration(page);
-    const reply = JSON.parse(cardReply(requestId, [rowId, 'summary'], '乘法認收範例'));
+    const { noteId, rowId, rowAlias, requestId } = await startCardGeneration(page);
+    const reply = JSON.parse(cardReply(requestId, [rowAlias, 'summary'], '乘法認收範例'));
     const skipped = { ...reply.cards[0], back: [{ type: 'paragraph', text: '此候選仍留在原分頁' }] };
     await evaluateReply(page, JSON.stringify({ ...reply, cards: [...reply.cards, skipped] }));
     const first = page.getByRole('article', { name: '候選卡片 1' });

@@ -3,7 +3,7 @@ import { expect, test } from '@playwright/test';
 import { fixtureD1 } from '../../harness/d1';
 import {
   acceptCards, cardReply, completeNewVersion, decryptFixtureCard, deleteOpenNote, evaluateReply,
-  fixtureKey, fixtureTime, openSavedNote, ownerAt, promptRequestId, secondDevice, startCardGeneration,
+  fixtureKey, fixtureTime, openSavedNote, ownerAt, promptRequestId, promptRowAlias, secondDevice, startCardGeneration,
   startNote, watchAcceptance, watchCardEdit,
 } from './support';
 
@@ -28,10 +28,8 @@ export function registerCardLibrary() {
     await page.getByRole('button', { name: '產生純文字提示詞' }).click();
     await expect(page.getByRole('textbox', { name: '純文字提示詞' })).toHaveValue(/第二列答案/);
     const { id: noteId } = await (await note).json();
-    const firstId = (await first.getAttribute('data-note-row-id'))!;
-    const secondId = (await second.getAttribute('data-note-row-id'))!;
-    const firstSource = { id: firstId, quote: '第一列答案' };
-    const secondSource = { id: secondId, quote: '第二列答案' };
+    const firstSource = { id: await promptRowAlias(page, 0), quote: '第一列答案' };
+    const secondSource = { id: await promptRowAlias(page, 1), quote: '第二列答案' };
     const summarySource = { id: 'summary', quote: '本篇小結' };
     const fronts = ['只引用第一列', '只引用第二列', '引用第二列和小結', '只引用小結'];
     await acceptCards(page, await promptRequestId(page), [
@@ -71,7 +69,7 @@ export function registerCardLibrary() {
 
   test('開啟卡庫及逐張保留不同來源的卡，只讀取整冊密文快照', async ({ page }) => {
     const first = await startCardGeneration(page);
-    const [firstId] = await acceptCards(page, first.requestId, [{ front: '第一份筆記的卡', sources: [first.rowId] }]);
+    const [firstId] = await acceptCards(page, first.requestId, [{ front: '第一份筆記的卡', sources: [first.rowAlias] }]);
     const second = await startCardGeneration(page);
     const [secondId] = await acceptCards(page, second.requestId, [{ front: '第二份筆記的卡', sources: ['summary'] }]);
     expect(first.noteId).not.toBe(second.noteId);
@@ -111,11 +109,11 @@ export function registerCardLibrary() {
   });
 
   test('保留原卡只確認這次勘誤變動且不改進度，來源再變仍提醒', async ({ page }) => {
-    const { noteId, rowId, requestId } = await startCardGeneration(page);
+    const { noteId, rowId, rowAlias, requestId } = await startCardGeneration(page);
     const now = Date.UTC(2000, 0, 2, 12);
     await page.context().setExtraHTTPHeaders(fixtureTime(now));
     const front = '保留這張私密卡片';
-    const [id] = await acceptCards(page, requestId, [{ front, sources: [rowId] }]);
+    const [id] = await acceptCards(page, requestId, [{ front, sources: [rowAlias] }]);
     const path = `/api/cards/${id}`;
     const headers = ownerAt(now);
     const rated = await page.request.post(`${path}/review`, { headers, data: { contentVersion: 1, scheduleVersion: 0, rating: 'good' } });
@@ -233,10 +231,10 @@ export function registerCardLibrary() {
   });
 
   test('舊卡片讀取已確認的指紋與缺失引用，下次儲存只寫入單一指紋', async ({ page }) => {
-    const { rowId, requestId } = await startCardGeneration(page);
+    const { rowId, rowAlias, requestId } = await startCardGeneration(page);
     const front = '已有舊格式確認記錄的卡片';
     const accepted = watchAcceptance(page, 201);
-    const [id] = await acceptCards(page, requestId, [{ front, sources: [rowId, 'summary'] }]);
+    const [id] = await acceptCards(page, requestId, [{ front, sources: [rowAlias, 'summary'] }]);
     const original = await decryptFixtureCard(page, id, (await accepted).request().postDataJSON().envelope);
     const [row, summary] = original.source.references;
     const oldFingerprint = `${row.fingerprint[0] === '0' ? '1' : '0'}${row.fingerprint.slice(1)}`;
@@ -380,11 +378,11 @@ export function registerCardLibrary() {
   });
 
   test('比對版本後刪除筆記會阻擋舊來源與舊草稿，已認收的卡片和進度仍在', async ({ page, browser }) => {
-    const { noteId, rowId, requestId } = await startCardGeneration(page);
+    const { noteId, rowAlias, requestId } = await startCardGeneration(page);
     const now = Date.UTC(2000, 0, 2, 12);
     await page.context().setExtraHTTPHeaders(fixtureTime(now));
     const headers = ownerAt(now);
-    const [id] = await acceptCards(page, requestId, [{ front: '來源刪除後仍可複習', sources: [rowId] }]);
+    const [id] = await acceptCards(page, requestId, [{ front: '來源刪除後仍可複習', sources: [rowAlias] }]);
     const rated = await page.request.post(`/api/cards/${id}/review`, { headers, data: { contentVersion: 1, scheduleVersion: 0, rating: 'good' } });
     expect(rated.ok()).toBe(true);
     const schedule = await rated.json();
@@ -414,7 +412,7 @@ export function registerCardLibrary() {
       await expect(device.getByRole('textbox', { name: '全篇小結' })).toHaveValue('刪除前最後完成的版本');
       await page.getByRole('button', { name: '產生純文字提示詞' }).click();
       await expect(page.getByRole('textbox', { name: '純文字提示詞' })).toHaveValue(/刪除前最後完成的版本/);
-      const oldReply = cardReply(await promptRequestId(page), [rowId]);
+      const oldReply = cardReply(await promptRequestId(page), [await promptRowAlias(page)]);
 
       const deleting = watchDeletion();
       await deleteOpenNote(device);
