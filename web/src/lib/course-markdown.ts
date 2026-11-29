@@ -66,7 +66,8 @@ function renderNote(note: CornellNote): string {
         parts.push('**補漏**', paragraph(text));
       } else {
         const original = selectedContent(selection);
-        parts.push('**勘誤**', '選取原文：', selection.type === 'formula' ? formula(original) : paragraph(original), '更正：', paragraph(text));
+        const render = selection.type === 'formula' ? formula : paragraph;
+        parts.push('**勘誤**', '選取原文：', render(original), '更正：', render(text));
       }
     }
   }

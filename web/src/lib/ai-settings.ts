@@ -6,6 +6,8 @@ import {
 import { requestWorkspace, type WorkspaceRequest } from './workspace-request';
 
 export type AiConsent = Readonly<{ baseUrl: string; destination: string; salt: string }>;
+type ConsentMetadata = Readonly<{ scope: number; destination: string }>;
+export type AiDraftGrant = Readonly<{ baseVersion: number; consent: ConsentMetadata }>;
 export type SavedAiSettings = Readonly<{
   settings: AiSettings;
   version: number;
@@ -15,10 +17,11 @@ export type SavedAiSettings = Readonly<{
 export type ConsentedAiSettings = Readonly<{ settings: AiSettings; version: number; consent: AiConsent }>;
 
 export interface AiSettingsRepository {
-  load(): Promise<{ relayEnabled: boolean; saved: SavedAiSettings | null }>;
-  approveDraft(baseUrl: string, baseVersion: number): Promise<AiConsent>;
+  load(): Promise<{ relayEnabled: boolean; saved: SavedAiSettings | null; draft: AiDraftGrant | null }>;
+  approveDraft(baseUrl: string, baseVersion: number): Promise<{ consent: AiConsent; grant: AiDraftGrant }>;
   save(settings: AiSettings, baseVersion: number, consent: AiConsent | null): Promise<SavedAiSettings>;
   withdraw(baseVersion: number): Promise<number>;
+  withdrawDraft(grant: AiDraftGrant): Promise<void>;
   listModels(connection: AiConnection, grant: AiRelayGrant, signal: AbortSignal): Promise<string[]>;
   complete(saved: ConsentedAiSettings, prompt: string, signal: AbortSignal): Promise<string>;
 }
@@ -28,7 +31,7 @@ export class AiSettingsChangedError extends Error {}
 const settingsPath = '/api/ai-settings';
 const consentPath = '/api/ai-settings/consent';
 const settingsScope = 'ai-settings';
-// Increment with DISCLOSURE_SCOPE in the Worker when the consent text or data scope changes.
+// Increment with DISCLOSURE_SCOPE in the Worker when the disclosed data or its use changes.
 const disclosureScope = 1;
 
 function readVersion(value: unknown): number {
@@ -58,8 +61,18 @@ async function readConsent(metadata: unknown, baseUrl: string, salt: string | nu
   return metadata.destination === destination ? { baseUrl, salt, destination } : null;
 }
 
-function consentMetadata(consent: AiConsent) {
+function consentMetadata(consent: AiConsent): ConsentMetadata {
   return { scope: disclosureScope, destination: consent.destination };
+}
+
+function readDraftGrant(header: string | null, baseVersion: number): AiDraftGrant | null {
+  if (header === null) return null;
+  const [scopeText, destination, extra] = header.split(':');
+  const scope = Number(scopeText);
+  if (extra !== undefined || !Number.isInteger(scope) || scope < 1 || scope > 65535 || !isSha256Hex(destination)) {
+    throw new Error('Invalid AI draft grant');
+  }
+  return { baseVersion, consent: { scope, destination } };
 }
 
 export function createAiSettingsRepository(
@@ -85,25 +98,31 @@ export function createAiSettingsRepository(
       const response = await requestWorkspace(request, settingsPath);
       if (!response.ok) throw new Error('Could not read AI settings');
       const relayEnabled = response.headers.get('X-UtoMind-AI-Relay') === 'enabled';
+      const draftHeader = response.headers.get('X-UtoMind-AI-Draft');
       const stored: unknown = await response.json();
-      if (stored === null) return { relayEnabled, saved: null };
+      if (stored === null) return { relayEnabled, saved: null, draft: readDraftGrant(draftHeader, 0) };
       const version = readVersion(stored);
       if (typeof stored !== 'object' || !('envelope' in stored)) throw new Error('Invalid saved AI settings');
       const { settings, salt } = readSettings(await decryptJson(dataKey, settingsScope, stored.envelope));
       const metadata = 'consent' in stored ? stored.consent : null;
       const consent = await readConsent(metadata, settings.baseUrl, salt);
-      return { relayEnabled, saved: { settings, version, consent, hasStoredConsent: metadata != null } };
+      return {
+        relayEnabled,
+        saved: { settings, version, consent, hasStoredConsent: metadata != null },
+        draft: readDraftGrant(draftHeader, version),
+      };
     },
 
     async approveDraft(value, baseVersion) {
       const baseUrl = normalizeAiBaseUrl(value);
       const salt = Array.from(crypto.getRandomValues(new Uint8Array(32)), (byte) => byte.toString(16).padStart(2, '0')).join('');
       const consent = { baseUrl, salt, destination: await sha256Json([salt, baseUrl]) };
-      const response = await edit(consentPath, 'POST', { baseVersion, consent: consentMetadata(consent) });
+      const grant = { baseVersion, consent: consentMetadata(consent) };
+      const response = await edit(consentPath, 'POST', grant);
       if (response.status === 409) throw new AiSettingsChangedError();
       if (response.status === 503) throw new AiServiceError(relayUnavailable);
       if (response.status !== 204) throw new Error('Could not approve AI relay');
-      return consent;
+      return { consent, grant };
     },
 
     async save(value, baseVersion, consent) {
@@ -117,6 +136,12 @@ export function createAiSettingsRepository(
 
     async withdraw(baseVersion) {
       return readWriteVersion(await edit(consentPath, 'DELETE', { baseVersion }), baseVersion);
+    },
+
+    async withdrawDraft({ baseVersion, consent }) {
+      const response = await edit(consentPath, 'DELETE', { baseVersion, draft: consent });
+      if (response.status === 409) throw new AiSettingsChangedError();
+      if (response.status !== 204) throw new Error('Could not withdraw AI draft consent');
     },
 
     listModels(connection, grant, signal) {

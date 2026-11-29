@@ -25,6 +25,7 @@ test('下載課程最新已存的完整筆記，保留各種區塊並將輸入�
   const displayName = '核對紀錄';
   const recall = '3 × 4 = 15\n1. 這是文字\n![教材](https://example.invalid/book.png)\n<em>字面內容</em>';
   const latex = '\\frac{21}{34}\n```\n下行原式';
+  const correctedLatex = '\\frac{21}{35} = \\frac{3}{5}';
   const note: CornellNote = {
     schemaVersion: 4, title, name: displayName, step: 'summary', confirmation: null,
     rows: [{
@@ -40,7 +41,7 @@ test('下載課程最新已存的完整筆記，保留各種區塊並將輸入�
       ],
       corrections: [
         { id: randomUUID(), selection: { id: 'recall', type: 'text', source: recall, start: 8, end: 10 }, text: '應為 12' },
-        { id: randomUUID(), selection: { id: 'formula', type: 'formula', source: latex }, text: '更正整個公式' },
+        { id: randomUUID(), selection: { id: 'formula', type: 'formula', source: latex }, text: correctedLatex },
         { id: randomUUID(), selection: null, text: '也可以用 4 + 4 + 4 核對。' },
       ],
     }, {
@@ -99,7 +100,7 @@ test('下載課程最新已存的完整筆記，保留各種區塊並將輸入�
     expect(markdown).toContain('- 先拆分<br>再相加\n- \\- 核對');
     expect(markdown).toContain('| 題目 | 解答 |\n| --- | --- |\n| A&#124;B<br>第二行 | 12 |');
     expect(markdown).toContain('**勘誤**\n\n選取原文：\n\n15\n\n更正：\n\n應為 12');
-    expect(markdown).toContain('更正整個公式');
+    expect(markdown).toContain(`更正：\n\n\`\`\`latex\n${correctedLatex}\n\`\`\``);
     expect(markdown).toContain('**補漏**\n\n也可以用 4 + 4 + 4 核對。');
     expect(markdown).toContain('尚未回答的第二題');
     expect(markdown).toContain('#### 全篇小結\n\n乘法表示等量相加。');

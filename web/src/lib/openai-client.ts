@@ -77,13 +77,17 @@ function httpHint(status: number): string {
   }
 }
 
-function accessFailure(status: number): AiServiceError | null {
-  if (status === 401) return new AiServiceError('登入已失效，請重新登入或改用手動模式。');
-  if (status === 403 || status === 409) {
-    return new AiServiceError('AI 轉發同意或設定已變更，請重新讀取設定，或改用手動模式。');
-  }
-  if (status === 503) return new AiServiceError(relayUnavailable);
-  return null;
+const consentChanged = 'AI 轉發同意或設定已變更，請重新讀取設定，或改用手動模式。';
+const accessHints: Partial<Record<number, string>> = {
+  401: '登入已失效，請重新登入或改用手動模式。',
+  403: consentChanged,
+  409: consentChanged,
+  503: relayUnavailable,
+};
+
+function accessFailure(endpoint: AiEndpoint, status: number): AiServiceError | null {
+  const message = accessHints[status];
+  return message ? requestFailure(endpoint, 'http-error', status, message) : null;
 }
 
 function invalidFormat(endpoint: AiEndpoint, status: number | null): AiServiceError {
@@ -107,9 +111,9 @@ function upstreamFailure(endpoint: AiEndpoint, value: unknown, status: number): 
         return requestFailure(endpoint, 'invalid-json', upstream,
           '服務回應不是有效的 JSON。請確認服務網址是 API 基底網址，而不是服務首頁或登入頁。');
       case 'ai_upstream_format': return invalidFormat(endpoint, upstream);
-      case 'ai_destination_is_app': return new AiServiceError('AI 服務網址不能指向本 App。');
-      case 'invalid_ai_destination': return new AiServiceError(invalidUrl);
-      case 'request_too_large': return new AiServiceError('出題依據超過 API 可送出的大小，可改用手動模式。');
+      case 'ai_destination_is_app': return requestFailure(endpoint, 'http-error', status, 'AI 服務網址不能指向本 App。');
+      case 'invalid_ai_destination': return requestFailure(endpoint, 'http-error', status, invalidUrl);
+      case 'request_too_large': return requestFailure(endpoint, 'http-error', status, '出題依據超過 API 可送出的大小，可改用手動模式。');
     }
   }
   return requestFailure(endpoint, 'http-error', status, 'App 無法完成 AI 轉發，請重試或改用手動模式。');
@@ -128,7 +132,7 @@ async function fetchAiJson(
     // Don't upload credentials or source text from a stale device that no longer has permission.
     allowed = await requestWorkspace(request, path, { method: 'HEAD', headers, signal, referrerPolicy: 'no-referrer' });
     if (allowed.status !== 204) {
-      throw accessFailure(allowed.status) ?? upstreamFailure(endpoint, null, allowed.status);
+      throw accessFailure(endpoint, allowed.status) ?? upstreamFailure(endpoint, null, allowed.status);
     }
     response = await requestWorkspace(request, path, {
       method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, signal, referrerPolicy: 'no-referrer',
@@ -140,14 +144,14 @@ async function fetchAiJson(
     throw requestFailure(endpoint, 'no-response', null,
       '無法讀取 App 的 AI 轉發回應。請檢查網路連線，或改用手動模式。');
   }
-  const denied = accessFailure(response.status);
+  const denied = accessFailure(endpoint, response.status);
   if (denied) throw denied;
   let data: unknown;
   try {
     data = await response.json();
   } catch {
     signal?.throwIfAborted();
-    if (response.ok) throw requestFailure(endpoint, 'invalid-json', null, 'App 的 AI 轉發回應無法解析。可重試或改用手動模式。');
+    if (response.ok) throw requestFailure(endpoint, 'invalid-json', response.status, 'App 的 AI 轉發回應無法解析。可重試或改用手動模式。');
   }
   if (!response.ok) throw upstreamFailure(endpoint, data, response.status);
   return data;

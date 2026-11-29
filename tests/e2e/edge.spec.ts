@@ -4,10 +4,26 @@ import fixture from '../harness/fixture.json' with { type: 'json' };
 
 test.use({ baseURL: `http://127.0.0.1:${process.env.UTOMIND_EDGE_PORT ?? '8788'}` });
 
-test('正式入口未登入時鎖住筆記，測試憑證也不能讀寫', async ({ page, request }) => {
+test('正式入口在 Worker 確認前不顯示四區，測試憑證也不能讀寫', async ({ page, request }) => {
+  const areas = page.getByRole('button', { name: /知識學習|語言學習|悠閒寫作|子彈筆記/ });
+  const checking = page.waitForRequest('**/api/auth/session');
+  let allowCheck!: () => void;
+  const waitForCheck = new Promise<void>((resolve) => { allowCheck = resolve; });
+  await page.route('**/api/auth/session', async (route) => {
+    await waitForCheck;
+    await route.continue();
+  }, { times: 1 });
   await page.goto('/');
-  await page.getByRole('button', { name: /知識學習/ }).click();
-  await expect(page.getByText('登入並解鎖後才能讀寫筆記。')).toBeVisible();
+  await checking;
+  try {
+    await expect(page.getByRole('status')).toHaveText('正在確認登入狀態…');
+    await expect(areas).toHaveCount(0);
+  } finally {
+    allowCheck();
+  }
+  await expect(page.getByLabel('初始化憑證', { exact: true })).toBeVisible();
+  await expect(page.getByLabel('主密語', { exact: true })).toBeVisible();
+  await expect(areas).toHaveCount(0);
   await expect(page.getByRole('button', { name: '建立 Cornell 筆記' })).toHaveCount(0);
   await expect(page.getByRole('searchbox', { name: '搜尋 Cornell 筆記' })).toHaveCount(0);
   expect(await page.evaluate((slot) => sessionStorage.getItem(slot), fixture.keySlot)).toBeNull();

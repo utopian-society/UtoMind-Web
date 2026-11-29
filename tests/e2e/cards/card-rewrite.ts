@@ -93,10 +93,18 @@ export function registerCardRewrites() {
       .getByRole('button', { name: '請 AI 建議改寫' })).toHaveCount(0);
     await evaluateReply(page, cardReply(nextRequest, [{ id: 'summary', quote: '三組各四個，一起是十二。' }]));
     const references = suggestion.getByRole('group', { name: '來源引用' });
-    await references.getByRole('checkbox', { name: '小結' }).uncheck();
-    await references.getByRole('checkbox', { name: /筆記列.*倍數怎麼算/ }).check();
+    await expect(suggestion).toContainText('三乘四是多少？');
+    await expect(references.getByRole('checkbox', { name: '小結' })).toBeChecked();
+    await evaluateReply(page, cardReply(nextRequest, [await promptRowAlias(page)], '第二次改寫的題目', '第二次改寫的答案'));
+    await expect(suggestion).toContainText('第二次改寫的題目');
+    await expect(suggestion).toContainText('第二次改寫的答案');
+    await expect(references.getByRole('checkbox', { name: '小結' })).not.toBeChecked();
+    await expect(references.getByRole('checkbox', { name: /筆記列.*倍數怎麼算/ })).toBeChecked();
+    // Editing the citations for this preview must preserve edits to its card faces.
     await suggestion.getByRole('button', { name: '編輯雙面' }).click();
     await suggestion.getByRole('textbox', { name: '背面', exact: true }).fill('十二，因為是三組四個。');
+    await references.getByRole('checkbox', { name: '小結' }).check();
+    await references.getByRole('checkbox', { name: '小結' }).uncheck();
     await expect(suggestion.getByRole('radio', { name: '保留複習進度' })).toBeChecked();
     const adopting = watchCardEdit(page, id);
     await suggestion.getByRole('button', { name: '採用改寫' }).click();
@@ -109,7 +117,11 @@ export function registerCardRewrites() {
       format: 1, nonce: expect.any(String), ciphertext: expect.any(String),
     } });
     const clear = await decryptFixtureCard(page, id, body.envelope);
-    expect(clear).toMatchObject({ source: { noteId, references: [{ id: rowId, fingerprint: expect.stringMatching(/^[a-f0-9]{64}$/) }] } });
+    expect(clear).toMatchObject({
+      front: [{ type: 'paragraph', text: '第二次改寫的題目' }],
+      back: [{ type: 'paragraph', text: '十二，因為是三組四個。' }],
+      source: { noteId, references: [{ id: rowId, fingerprint: expect.stringMatching(/^[a-f0-9]{64}$/) }] },
+    });
     expect(cardWrites).toEqual([`PATCH ${path}`]);
     expect(new Set(notePaths)).toEqual(new Set(['GET /api/notes/snapshot']));
   });

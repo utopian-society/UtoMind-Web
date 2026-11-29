@@ -4,7 +4,12 @@
   import { ReviewUnavailableError, type CardRepository, type ReviewRating, type SavedCard } from './lib/cards';
   import { getWorkspaceChanges } from './lib/workspace-sync';
 
-  let { cards, backLabel, onclose }: { cards: CardRepository; backLabel: string; onclose: () => void } = $props();
+  let { cards, backLabel, realtimeSync, onclose }: {
+    cards: CardRepository;
+    backLabel: string;
+    realtimeSync: boolean;
+    onclose: () => void;
+  } = $props();
 
   const ratings: ReadonlyArray<{ value: ReviewRating; label: string }> = [
     { value: 'again', label: '無法作答' },
@@ -103,7 +108,7 @@
   });
 </script>
 
-<svelte:document onvisibilitychange={() => { if (document.visibilityState === 'visible') void refresh(); }} />
+<svelte:document onvisibilitychange={() => { if (!realtimeSync && document.visibilityState === 'visible') void refresh(); }} />
 
 <button type="button" class="back-link" onclick={onclose}>← {backLabel}</button>
 <header class="section-header">

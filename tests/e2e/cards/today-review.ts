@@ -128,7 +128,7 @@ export function registerTodayReview() {
     }
   });
 
-  for (const action of ['重新整理今日複習', '尚可'] as const) {
+  for (const action of ['重新整理今日複習', '尚可', '切回分頁'] as const) {
     const actionLabel = action === '尚可' ? '送出舊卡面的評級' : action;
     test(`另一台裝置保留進度改卡後，${actionLabel}會更新卡面並清除舊試答`, async ({ page, browser }) => {
       const { requestId } = await startCardGeneration(page);
@@ -161,7 +161,8 @@ export function registerTodayReview() {
 
         const rating = action === '尚可' ? page.waitForResponse((response) =>
           new URL(response.url()).pathname === `/api/cards/${id}/review`) : null;
-        await page.getByRole('button', { name: action }).click();
+        if (action === '切回分頁') await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+        else await page.getByRole('button', { name: action }).click();
         if (rating) {
           const rejected = await rating;
           expect(rejected.request().postDataJSON()).toEqual({ contentVersion: 1, scheduleVersion: 0, courseVersion: 1, rating: 'good' });

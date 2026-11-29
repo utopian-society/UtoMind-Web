@@ -6,7 +6,7 @@ import { parseEnv } from 'node:util';
 import { expect, test, type Page, type Request, type Route } from '@playwright/test';
 import { exerciseCourseDeletionSync } from './course-deletion-sync';
 import { exportMarkdown } from './course-support';
-import { exerciseNoteSync, exercisePanelSync, monitorSync, observeSocketClosure, syncPath } from './owner-sync';
+import { exerciseCourseWriteSync, exerciseNoteSync, exercisePanelSync, monitorSync, observeSocketClosure, syncPath } from './owner-sync';
 
 const edgeOrigin = `http://127.0.0.1:${process.env.UTOMIND_EDGE_PORT ?? '8788'}`;
 const bootstrapPath = '/api/auth/bootstrap';
@@ -17,8 +17,8 @@ const thirtyDays = 30 * 24 * 60 * 60 * 1000;
 
 test.use({ baseURL: edgeOrigin });
 
-async function openKnowledge(page: Page) {
-  await page.goto('/');
+async function enterKnowledge(page: Page) {
+  await expect(page.getByRole('heading', { name: '今天想做什麼？' })).toBeVisible();
   await page.getByRole('button', { name: /知識學習/ }).click();
 }
 
@@ -32,7 +32,7 @@ async function unlockAndTrust(page: Page, phrase: string, action: '解鎖' | '�
   await page.getByRole('checkbox', { name: '信任此瀏覽器設定檔' }).check();
   await page.getByLabel('主密語').fill(phrase);
   await page.getByRole('button', { name: action, exact: true }).click();
-  await expect(page.getByRole('region', { name: '學習中' })).toBeVisible();
+  await enterKnowledge(page);
 }
 
 async function inspectUnlockStorage(page: Page, secrets: string[]) {
@@ -135,7 +135,7 @@ test('正式 App 只初始化一位擁有者，獨立裝置登入、解鎖並同
     const phrases = pages.map(() => `主密語 ${randomUUID()}`);
     await Promise.all(pages.map(async (candidate, index) => {
       record(candidate);
-      await openKnowledge(candidate);
+      await candidate.goto('/');
       await candidate.getByLabel('初始化憑證', { exact: true }).fill(bootstrap);
       await candidate.getByLabel('主密語', { exact: true }).fill(phrases[index]);
     }));
@@ -148,7 +148,12 @@ test('正式 App 只初始化一位擁有者，獨立裝置登入、解鎖並同
     const owner = pages[winner];
     const phrase = phrases[winner];
     const initialized = results[winner];
-    await expect(owner.getByRole('region', { name: '學習中' })).toBeVisible();
+    for (const area of ['語言學習', '悠閒寫作', '子彈筆記']) {
+      await expect(owner.getByRole('button', { name: new RegExp(area) })).toBeDisabled();
+    }
+    await enterKnowledge(owner);
+    await owner.getByRole('button', { name: /返回首頁/ }).click();
+    await enterKnowledge(owner);
     await expect(pages[1 - winner].getByRole('button', { name: '登入並解鎖' })).toBeVisible();
     const { parameters, envelope } = await initialized.json();
     expect(await initialized.headerValue('cache-control')).toBe('no-store');
@@ -173,7 +178,7 @@ test('正式 App 只初始化一位擁有者，獨立裝置登入、解鎖並同
     const fresh = await freshContext.newPage();
     const sync = await monitorSync(fresh);
     record(fresh);
-    await openKnowledge(fresh);
+    await fresh.goto('/');
     await expect(fresh.getByLabel('初始化憑證')).toHaveCount(0);
     const rejected = requestTo(fresh, loginPath, 'POST');
     const wrongPhrase = `錯誤主密語 ${randomUUID()}`;
@@ -195,18 +200,22 @@ test('正式 App 只初始化一位擁有者，獨立裝置登入、解鎖並同
     expect(signedIn.expiresAt).toBeGreaterThanOrEqual(loginStarted + thirtyDays);
     expect(signedIn.expiresAt).toBeLessThanOrEqual(Date.now() + thirtyDays);
     const openNote = () => openSavedNote(fresh, course, title);
+    await enterKnowledge(fresh);
     await openNote();
 
     const notePath = `/api/notes/${id}`;
     const notePrivate = await exerciseNoteSync(owner, fresh, id, courseId, title, sync, edgeD1);
 
-    await openKnowledge(fresh);
+    await fresh.goto('/');
     const unlock = fresh.getByRole('button', { name: '解鎖', exact: true });
+    await expect(unlock).toBeVisible();
+    await expect(fresh.getByRole('button', { name: /知識學習/ })).toHaveCount(0);
     await fresh.getByLabel('主密語').fill(wrongPhrase);
     await unlock.click();
     await expect(fresh.getByRole('alert')).toHaveText('主密語錯誤，無法解鎖。');
     await fresh.getByLabel('主密語').fill(phrase);
     await unlock.click();
+    await enterKnowledge(fresh);
     await openNote();
     expect(requests.filter((outbound) => new URL(outbound.url()).pathname === loginPath)).toHaveLength(2);
 
@@ -226,6 +235,18 @@ test('正式 App 只初始化一位擁有者，獨立裝置登入、解鎖並同
     expect(markdown).toContain(`### ${title}\n`);
     const deletionPrivate = await test.step('永久刪除只在提交後通知，仍可取回裝置上的草稿',
       () => exerciseCourseDeletionSync(owner, fresh, course, sync, edgeD1));
+    const racing = await freshContext.newPage();
+    const coursePrivate = await test.step('較晚抵達的更名回應不會覆蓋已同步的課程，也不會丟棄待處理的讀取', async () => {
+      try {
+        await racing.goto('/');
+        await racing.getByLabel('主密語').fill(phrase);
+        await racing.getByRole('button', { name: '解鎖', exact: true }).click();
+        await enterKnowledge(racing);
+        return await exerciseCourseWriteSync(owner, racing, key);
+      } finally {
+        await racing.close();
+      }
+    });
 
     const [freshCookie] = await freshContext.cookies(edgeOrigin);
     const [ownerCookie] = await owner.context().cookies(edgeOrigin);
@@ -253,6 +274,7 @@ test('正式 App 只初始化一位擁有者，獨立裝置登入、解鎖並同
     await fresh.getByRole('button', { name: '登出' }).click();
     expect(await observing.code).toBe(4001);
     await expect(signIn).toBeVisible();
+    await expect(fresh.getByRole('button', { name: /知識學習/ })).toHaveCount(0);
     await pendingExport.fulfill({ response: pendingSnapshot });
     await expect.poll(() => pendingExport.request().failure()?.errorText).toBe('net::ERR_ABORTED');
     expect(lateDownloads).toEqual([]);
@@ -270,7 +292,7 @@ test('正式 App 只初始化一位擁有者，獨立裝置登入、解鎖並同
     expect((await request.get(notePath, { headers: expiring })).status()).toBe(401);
     expect((await request.put(notePath, { headers: expiring, data: saved.request().postDataJSON() })).status()).toBe(401);
     expect(await (await request.get(sessionPath, { headers: expiring })).json()).toEqual({ state: 'signedOut', parameters });
-    await openKnowledge(owner);
+    await owner.goto('/');
     await expect(owner.getByRole('button', { name: '登入並解鎖' })).toBeVisible();
 
     expect(dataKey.length).toBe(32);
@@ -292,7 +314,7 @@ test('正式 App 只初始化一位擁有者，獨立裝置登入、解鎖並同
     const keyVariants = [root, wrappingKey, dataKey].flatMap((bytes) => [
       bytes.toString('base64'), bytes.toString('base64url'), bytes.toString('hex'), JSON.stringify([...bytes]),
     ]);
-    const privateText = [...phrases, wrongPhrase, title, course, ...notePrivate, ...panelPrivate, ...deletionPrivate, ...keyVariants];
+    const privateText = [...phrases, wrongPhrase, title, course, ...notePrivate, ...panelPrivate, ...deletionPrivate, ...coursePrivate, ...keyVariants];
     const emptyUnlockStorage = { keys: [], hasPlaintext: false };
 
     await test.step('只有主動信任的設定檔能重開並讀取筆記', async () => {
@@ -302,7 +324,7 @@ test('正式 App 只初始化一位擁有者，獨立裝置登入、解鎖並同
       try {
         const trusted = trustedContext.pages()[0];
         record(trusted);
-        await openKnowledge(trusted);
+        await trusted.goto('/');
         const remember = trusted.getByRole('checkbox', { name: '信任此瀏覽器設定檔' });
         await expect(remember).not.toBeChecked();
         await expect(trusted.getByText(/能使用此設定檔的人可能讀到內容/)).toBeVisible();
@@ -320,16 +342,18 @@ test('正式 App 只初始化一位擁有者，獨立裝置登入、解鎖並同
         const heldSession = new Promise<Route>((resolve) => { holdSession = resolve; });
         await reopened.route(sessionPath, holdSession, { times: 1 });
         const checked = requestTo(reopened, sessionPath, 'GET');
-        await openKnowledge(reopened);
+        await reopened.goto('/');
         const pendingSession = await heldSession;
         await expect(reopened.getByRole('status')).toHaveText('正在確認登入狀態…');
+        await expect(reopened.getByRole('button', { name: /知識學習|語言學習|悠閒寫作|子彈筆記/ })).toHaveCount(0);
         await expect(reopened.getByRole('region', { name: '學習中' })).toHaveCount(0);
         await pendingSession.continue();
         expect(await (await checked).json()).toMatchObject({ state: 'signedIn' });
+        await enterKnowledge(reopened);
         await openSavedNote(reopened, course, title);
         await expect(reopened.getByLabel('主密語')).toHaveCount(0);
 
-        await openKnowledge(fresh);
+        await fresh.goto('/');
         await expect(fresh.getByRole('button', { name: '登入並解鎖' })).toBeVisible();
         expect(await freshContext.cookies()).toEqual([]);
 
@@ -340,7 +364,7 @@ test('正式 App 只初始化一位擁有者，獨立裝置登入、解鎖並同
           await expect(untrust).toHaveCount(0);
           await expect(reopened.getByRole('textbox', { name: '筆記標題' })).toHaveValue(title);
           expect(await inspectUnlockStorage(reopened, privateText)).toEqual(emptyUnlockStorage);
-          await openKnowledge(reopened);
+          await reopened.goto('/');
           await expect(reopened.getByRole('button', { name: '解鎖', exact: true })).toBeVisible();
         });
 
@@ -354,7 +378,7 @@ test('正式 App 只初始化一位擁有者，獨立裝置登入、解鎖並同
           await expect(reopened.getByRole('alert')).toHaveText('無法完成登出，請重試。');
           expect(await inspectUnlockStorage(reopened, privateText)).toEqual(emptyUnlockStorage);
           await reopened.unroute(sessionPath);
-          await openKnowledge(reopened);
+          await reopened.goto('/');
           await expect(reopened.getByRole('button', { name: '解鎖', exact: true })).toBeVisible();
 
           await unlockAndTrust(reopened, phrase, '解鎖');
@@ -368,7 +392,7 @@ test('正式 App 只初始化一位擁有者，獨立裝置登入、解鎖並同
           await unlockAndTrust(reopened, phrase, '登入並解鎖');
           const beforeFailure = requests.length;
           await reopened.route(sessionPath, (route) => route.abort(), { times: 1 });
-          await openKnowledge(reopened);
+          await reopened.goto('/');
           await expect(reopened.getByRole('alert')).toHaveText('無法確認登入狀態，請重試。');
           await expect(reopened.getByRole('region', { name: '學習中' })).toHaveCount(0);
           const attempted = requests.slice(beforeFailure).map((outbound) => new URL(outbound.url()).pathname);
@@ -377,7 +401,7 @@ test('正式 App 只初始化一位擁有者，獨立裝置登入、解鎖並同
 
           await reopened.getByRole('button', { name: '重試' }).click();
           await expect(reopened.getByRole('button', { name: '解鎖', exact: true })).toBeVisible();
-          await openKnowledge(reopened);
+          await reopened.goto('/');
           await expect(reopened.getByRole('button', { name: '解鎖', exact: true })).toBeVisible();
         });
 
@@ -386,15 +410,57 @@ test('正式 App 只初始化一位擁有者，獨立裝置登入、解鎖並同
           const storage = await trustedContext.newCDPSession(reopened);
           await storage.send('Storage.clearDataForOrigin', { origin: edgeOrigin, storageTypes: 'indexeddb,local_storage' });
           await storage.detach();
-          await openKnowledge(reopened);
+          await reopened.goto('/');
           await expect(reopened.getByRole('button', { name: '解鎖', exact: true })).toBeVisible();
 
           await unlockAndTrust(reopened, phrase, '解鎖');
           const [trustedCookie] = await trustedContext.cookies(edgeOrigin);
           expireSession(trustedCookie.value);
-          await openKnowledge(reopened);
+          await reopened.goto('/');
           await expect(reopened.getByRole('button', { name: '登入並解鎖' })).toBeVisible();
           expect(await inspectUnlockStorage(reopened, privateText)).toEqual(emptyUnlockStorage);
+        });
+
+        await test.step('Worker 拒絕到期登入的儲存時回到驗證入口，同一主密語可取回此分頁草稿', async () => {
+          await unlockAndTrust(reopened, phrase, '登入並解鎖');
+          await openSavedNote(reopened, course, title);
+          const draft = `登入到期的未儲存草稿 ${randomUUID()}`;
+          privateText.push(draft);
+          const [currentCookie] = await trustedContext.cookies(edgeOrigin);
+          expireSession(currentCookie.value);
+          const editor = reopened.getByRole('textbox', { name: '筆記標題' });
+          const rejected = requestTo(reopened, notePath, 'PUT');
+          await editor.fill(draft);
+          const reply = await rejected;
+          expect(reply.status()).toBe(401);
+          expect(reply.request().postData()).not.toContain(draft);
+
+          const login = reopened.getByRole('button', { name: '登入並解鎖' });
+          await expect(login).toBeVisible();
+          await expect(editor).toHaveCount(0);
+          await expect(reopened.getByText(draft, { exact: true })).toHaveCount(0);
+          const recover = reopened.getByRole('button', { name: '取回未儲存草稿' });
+          await expect(recover).toHaveCount(0);
+          await expect.poll(() => inspectUnlockStorage(reopened, [draft])).toEqual(emptyUnlockStorage);
+
+          await reopened.getByLabel('主密語').fill(wrongPhrase);
+          await login.click();
+          await expect(reopened.getByRole('alert')).toHaveText('主密語錯誤，無法解鎖。');
+          await expect(recover).toHaveCount(0);
+          await reopened.getByLabel('主密語').fill(phrase);
+          await login.click();
+          await enterKnowledge(reopened);
+          const current = await (await reopened.request.get(notePath)).json();
+          expect(current.version).toBe(reply.request().postDataJSON().baseVersion);
+
+          await recover.click();
+          await expect(editor).toHaveValue(draft);
+          await expect(reopened.getByRole('button', { name: '重試儲存' })).toBeEnabled();
+          // The recovery stays a draft until the owner chooses to save or discard it.
+          expect(await (await reopened.request.get(notePath)).json()).toEqual(current);
+          reopened.once('dialog', (dialog) => dialog.accept());
+          await reopened.getByRole('button', { name: '放棄草稿並返回' }).click();
+          await expect(recover).toHaveCount(0);
         });
       } finally {
         await trustedContext.close();

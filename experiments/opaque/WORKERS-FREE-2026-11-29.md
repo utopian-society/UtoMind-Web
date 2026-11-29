@@ -1,6 +1,6 @@
 # 2026-11-29：Workers Free 雲端實驗紀錄
 
-**結論：首版採獨立登入憑證與瀏覽器本機主密語解鎖。** 最佳化 OPAQUE Worker 的冷 `POST /api/login/start`，正確主密語的 10 個不同版本、不同 isolate 全部超過 Workers Free 每請求 10 ms CPU 上限。逐筆 Tail 為 23–33 ms，同一批 GraphQL 單次請求為 23.269–33.803 ms。
+**結論：首版由瀏覽器將一個主密語衍生為用途分離的登入雜湊及資料解鎖金鑰。** 最佳化 OPAQUE Worker 的冷 `POST /api/login/start`，正確主密語的 10 個不同版本、不同 isolate 全部超過 Workers Free 每請求 10 ms CPU 上限。逐筆 Tail 為 23–33 ms，同一批 GraphQL 單次請求為 23.269–33.803 ms。首版 Worker 只接收登入雜湊，D1 保存再加鹽雜湊的登入驗證值；資料解鎖金鑰留在瀏覽器，用來解開獨立的資料金鑰封套。
 
 ## 部署及核對
 

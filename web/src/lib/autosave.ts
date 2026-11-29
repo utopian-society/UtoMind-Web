@@ -64,6 +64,11 @@ export function createNoteAutosave(
   }
 
   return {
+    restore(document: CornellNote) {
+      queued = document;
+      publish('error');
+    },
+
     edit(document: CornellNote) {
       queued = document;
       readyAt = Date.now() + QUIET_MS;

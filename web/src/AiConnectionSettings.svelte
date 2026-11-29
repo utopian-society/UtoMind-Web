@@ -1,18 +1,19 @@
 <script lang="ts">
   import { onDestroy, onMount, untrack, type Snippet } from 'svelte';
   import AiErrorMessage from './AiErrorMessage.svelte';
-  import { AiSettingsChangedError, type AiConsent, type AiSettingsRepository, type ConsentedAiSettings, type SavedAiSettings } from './lib/ai-settings';
+  import { AiSettingsChangedError, type AiConsent, type AiDraftGrant, type AiSettingsRepository, type ConsentedAiSettings, type SavedAiSettings } from './lib/ai-settings';
   import { AiServiceError, normalizeAiBaseUrl, relayUnavailable } from './lib/openai-client';
   import { getWorkspaceChanges } from './lib/workspace-sync';
 
-  let { repository, visible, disabled, onload, children }: {
+  let { repository, visible = true, disabled = false, onload, children }: {
     repository: AiSettingsRepository;
-    visible: boolean;
-    disabled: boolean;
-    onload: (relayEnabled: boolean, hasConsent: boolean) => void;
-    children: Snippet<[ConsentedAiSettings | null]>;
+    visible?: boolean;
+    disabled?: boolean;
+    onload?: (relayEnabled: boolean, hasConsent: boolean) => void;
+    children?: Snippet<[ConsentedAiSettings | null]>;
   } = $props();
   let saved = $state.raw<SavedAiSettings | null>(null);
+  let draftGrant = $state.raw<AiDraftGrant | null>(null);
   let draftConsent = $state.raw<AiConsent | null>(null);
   let baseUrl = $state('');
   let apiKey = $state('');
@@ -29,7 +30,7 @@
   const locked = $derived(disabled || operation !== null);
   const canonicalUrl = $derived(normalizedAddress(baseUrl));
   const matchingSavedConsent = $derived(!staleDraft && saved?.consent?.baseUrl === canonicalUrl ? saved.consent : null);
-  const matchingDraftConsent = $derived(draftConsent?.baseUrl === canonicalUrl ? draftConsent : null);
+  const matchingDraftConsent = $derived(!staleDraft && draftConsent?.baseUrl === canonicalUrl ? draftConsent : null);
   const consent = $derived(matchingDraftConsent ?? matchingSavedConsent);
   const changed = $derived((canonicalUrl ?? baseUrl) !== (saved?.settings.baseUrl ?? '')
     || apiKey.trim() !== (saved?.settings.apiKey ?? '') || model !== (saved?.settings.model ?? ''));
@@ -66,20 +67,20 @@
       const preserveDraft = background && ready && (changed || draftConsent !== null || staleDraft);
       if (preserveDraft && versionChanged) {
         staleDraft = true;
-        draftConsent = null;
       }
       saved = loaded.saved;
+      draftGrant = loaded.draft;
+      if (!background || versionChanged || draftGrant?.consent.destination !== draftConsent?.destination) draftConsent = null;
       relayEnabled = loaded.relayEnabled;
       if (!preserveDraft && (!background || !ready || versionChanged)) {
         staleDraft = false;
-        draftConsent = null;
         baseUrl = saved?.settings.baseUrl ?? '';
         apiKey = saved?.settings.apiKey ?? '';
         model = saved?.settings.model ?? '';
         models = model ? [model] : [];
       }
       ready = true;
-      onload(relayEnabled, saved?.consent != null);
+      onload?.(relayEnabled, saved?.consent != null);
     } catch {
       error = '無法讀取已儲存的 AI 設定，請重新讀取或改用手動模式。';
     } finally {
@@ -105,7 +106,6 @@
   function changeUrl(value: string) {
     const next = normalizedAddress(value);
     if (next !== canonicalUrl) {
-      draftConsent = null;
       model = next === saved?.settings.baseUrl ? saved.settings.model : '';
       models = model ? [model] : [];
     }
@@ -124,7 +124,9 @@
     operation = 'approve';
     clearFeedback();
     try {
-      draftConsent = await repository.approveDraft(baseUrl, saved?.version ?? 0);
+      const approved = await repository.approveDraft(baseUrl, saved?.version ?? 0);
+      draftConsent = approved.consent;
+      draftGrant = approved.grant;
       notice = '已同意這個網址的 AI 轉發。儲存 AI 設定後，其他裝置才能沿用。';
     } catch (failure) {
       showError(failure, '無法記錄 AI 轉發同意，請重試或改用手動模式。');
@@ -157,6 +159,7 @@
     try {
       saved = await repository.save({ baseUrl, apiKey, model }, saved?.version ?? 0, consent);
       draftConsent = null;
+      draftGrant = null;
       baseUrl = saved.settings.baseUrl;
       apiKey = saved.settings.apiKey;
       notice = 'AI 設定已儲存。';
@@ -175,9 +178,26 @@
       const version = await repository.withdraw(saved.version);
       saved = { ...saved, version, consent: null, hasStoredConsent: false };
       draftConsent = null;
+      draftGrant = null;
       notice = '已撤回 AI 轉發同意。連線設定仍保留；已送往服務的請求無法收回。';
     } catch (failure) {
       showError(failure, '無法撤回 AI 轉發同意，請重試。');
+    } finally {
+      operation = null;
+    }
+  }
+
+  async function withdrawDraft() {
+    if (!draftGrant) return;
+    operation = 'withdraw';
+    clearFeedback();
+    try {
+      await repository.withdrawDraft(draftGrant);
+      draftConsent = null;
+      draftGrant = null;
+      notice = '已撤回草稿的 AI 轉發同意。已送往服務的請求無法收回。';
+    } catch (failure) {
+      showError(failure, '無法撤回草稿的 AI 轉發同意，請重試。');
     } finally {
       operation = null;
     }
@@ -200,7 +220,7 @@
     {:else if relayEnabled && !consent}
       <div class="consent" role="group" aria-label="AI 轉發同意">
         <p>Worker 在這次請求中可看見明文 API 金鑰、連線資料，以及提示詞與 AI 回覆（如有）。這些資料只用於該次轉發，不會寫入儲存、日誌、追蹤或快取。</p>
-        <p>同意只適用於這個 API 基底網址及上述資料範圍。每次操作仍由你送出，也可以撤回已儲存的同意。</p>
+        <p>同意只適用於這個 API 基底網址及上述資料範圍。每次操作仍由你送出，也可以撤回草稿或已儲存的同意。</p>
         <button type="button" class="secondary-button" onclick={approve} disabled={staleDraft || !baseUrl.trim()}>同意 AI 轉發</button>
       </div>
     {/if}
@@ -219,6 +239,9 @@
       {#if saved?.hasStoredConsent}
         <button type="button" class="secondary-button" onclick={withdraw}>撤回 AI 轉發同意</button>
       {/if}
+      {#if draftGrant}
+        <button type="button" class="secondary-button" onclick={withdrawDraft}>撤回草稿的 AI 轉發同意</button>
+      {/if}
     </div>
   </fieldset>
   <button type="button" class="secondary-button" onclick={reload} disabled={locked}>重新讀取設定</button>
@@ -227,7 +250,7 @@
   {#if operation === 'list'}<p aria-live="polite">正在從所選服務讀取模型…</p>{/if}
   <AiErrorMessage {error} />
   {#if notice}<p aria-live="polite">{notice}</p>{/if}
-  {@render children(usable)}
+  {@render children?.(usable)}
 {/if}
 
 <style>

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { expect, type Page, type WebSocketRoute } from '@playwright/test';
+import { expect, type Page, type Route, type WebSocketRoute } from '@playwright/test';
 import { encryptJson, sha256Json } from '../../web/src/lib/content-crypto';
+import { courseButton, createCourse } from './course-support';
 
 export const syncPath = '/api/workspace/sync';
 
@@ -112,7 +113,25 @@ export async function exerciseNoteSync(
   await expect.poll(() => sync.connections).toBeGreaterThan(previousConnections);
   await expect(deviceTitle).toHaveValue(title);
   expect(frames().map(({ version }) => version).sort()).toEqual([2, 3, 4, 5]);
-  return [draft, failed, recovered];
+
+  // Capture v5 while the editor is opening; v6 commits and is announced before the old response arrives.
+  await device.getByRole('button', { name: /返回筆記列表/ }).click();
+  let hold!: (route: Route) => void;
+  const heldOpening = new Promise<Route>((resolve) => { hold = resolve; });
+  await device.route(`**${path}`, hold, { times: 1 });
+  await device.getByRole('button', { name: `開啟 Cornell 筆記 ${title}` }).click();
+  const opening = await heldOpening;
+  const stale = await opening.fetch();
+  expect(await stale.json()).toMatchObject({ version: 5 });
+  const duringOpen = `${title} · 開啟期間更新`;
+  await ownerTitle.fill(duringOpen);
+  await waitForVersion(6);
+  await expect(device.getByRole('button', { name: `開啟 Cornell 筆記 ${duringOpen}` })).toBeVisible();
+  await opening.fulfill({ response: stale });
+  await expect(deviceTitle).toHaveValue(duringOpen);
+  await ownerTitle.fill(title);
+  await expect(deviceTitle).toHaveValue(title);
+  return [draft, failed, recovered, duringOpen];
 }
 
 export async function exercisePanelSync(
@@ -190,8 +209,71 @@ export async function exercisePanelSync(
     headers, data: { contentVersion: 1, scheduleVersion: 0, courseVersion: 3, rating: 'good' },
   })).ok()).toBe(true);
   await expect(device.getByRole('status')).toHaveText('目前沒有到期的卡片。');
+
+  const dueRead = (url: string) => new URL(url).pathname === '/api/cards/due';
+  const requests: string[] = [];
+  const recordDueRead = (request: { url(): string }) => { if (dueRead(request.url())) requests.push(request.url()); };
+  device.on('request', recordDueRead);
+  const visibleRead = device.waitForResponse((response) => dueRead(response.url()));
+  await device.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  expect((await visibleRead).ok()).toBe(true);
+  await expect(device.getByRole('button', { name: '重新整理今日複習' })).toBeEnabled();
+  device.off('request', recordDueRead);
+  expect(requests).toHaveLength(1);
+
   await device.getByRole('button', { name: /返回筆記列表/ }).click();
   return [cue, recall, baseUrl, apiKey, draft, model, savedFront, cardDraft];
+}
+
+export async function exerciseCourseWriteSync(owner: Page, device: Page, dataKey: CryptoKey) {
+  const name = `併發更名的課程 ${randomUUID()}`;
+  const first = `${name} · 此裝置更名`;
+  const second = `${name} · 另一裝置更名`;
+  const courseId = await createCourse(device, name);
+  const path = `/api/courses/${courseId}`;
+  const headers = { Origin: new URL(owner.url()).origin };
+  await courseButton(device, name).click();
+  const heading = (value: string) => device.getByRole('heading', { name: value, exact: true });
+  await expect(heading(name)).toBeVisible();
+
+  let holdWrite!: (route: Route) => void;
+  let holdList!: (route: Route) => void;
+  const heldWrite = new Promise<Route>((resolve) => { holdWrite = resolve; });
+  const heldList = new Promise<Route>((resolve) => { holdList = resolve; });
+  let holdNextList = false;
+  await device.route((url) => url.pathname === path || url.pathname === '/api/courses', (route) => {
+    if (route.request().method() === 'PUT') holdWrite(route);
+    else if (holdNextList) {
+      holdNextList = false;
+      holdList(route);
+    } else return route.continue();
+  });
+  await device.getByRole('button', { name: '更改課名' }).click();
+  await device.getByRole('textbox', { name: '課名', exact: true }).fill(first);
+  await device.getByRole('button', { name: '儲存課名' }).click();
+  const writing = await heldWrite;
+  const response = await writing.fetch();
+  expect(await response.json()).toMatchObject({ version: 2 });
+  const newer = await owner.request.put(path, { headers, data: {
+    baseVersion: 2, envelope: await encryptJson(dataKey, `course:${courseId}`, second),
+  } });
+  expect(await newer.json()).toMatchObject({ version: 3 });
+  await expect(heading(second)).toBeVisible();
+
+  // The list read caused by v4's notification is still pending when the v2 write returns.
+  holdNextList = true;
+  const graduated = await owner.request.patch(path, { headers, data: { baseVersion: 3, status: 'graduated' } });
+  expect(await graduated.json()).toMatchObject({ version: 4, status: 'graduated' });
+  const reading = await heldList;
+  const latest = await reading.fetch();
+  expect(await latest.json()).toMatchObject({ courses: expect.arrayContaining([expect.objectContaining({ id: courseId, version: 4 })]) });
+
+  await writing.fulfill({ response });
+  await expect(device.getByRole('button', { name: '儲存課名' })).toHaveCount(0);
+  await expect(heading(second)).toBeVisible();
+  await reading.fulfill({ response: latest });
+  await expect(device.getByRole('button', { name: '恢復學習' })).toBeVisible();
+  return [name, first, second];
 }
 
 export async function observeSocketClosure(page: Page) {

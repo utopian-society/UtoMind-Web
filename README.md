@@ -16,7 +16,7 @@ npm run dev
 
 `npm run build` 和 `npm run check` 會在 `web/src/generated/owner-kdf/` 產生瀏覽器用的 WASM、JavaScript 與 TypeScript 宣告。`WASM_BINDGEN_BIN` 可指定同版執行檔的路徑。
 
-本機正式入口在 [127.0.0.1:8788](http://127.0.0.1:8788)。第一次啟動前，可在本機 `.dev.vars` 加入 `OWNER_BOOTSTRAP_SECRET`，值用 `openssl rand -hex 32` 產生。開啟「知識學習」，輸入該初始化憑證及一個長且獨立的主密語，按「初始化擁有者」。之後一般登入只需輸入同一個主密語，新瀏覽器也可用它登入並解鎖。
+本機正式入口在 [127.0.0.1:8788](http://127.0.0.1:8788)，開啟即進入擁有者驗證。第一次啟動前，可在本機 `.dev.vars` 加入 `OWNER_BOOTSTRAP_SECRET`，值用 `openssl rand -hex 32` 產生。在驗證入口輸入該初始化憑證及一個長且獨立的主密語，按「初始化擁有者」。之後只需同一個主密語即可登入並解鎖，新瀏覽器也適用。登入並解鎖後才顯示四區首頁，從「知識學習」進入課程總覽；登出或登入失效時會回到驗證入口。
 
 輸入課名並按「建立課程」，打開該課後選「建立 Cornell 筆記」。輸入筆記標題；若另填顯示名稱，列表優先顯示該名稱。看到「已儲存 · 版本 N」後可回列表重開。
 
@@ -30,9 +30,9 @@ npm run dev
 
 課程畢業後仍可閱讀、搜尋與匯出，該課卡片會退出「今日複習」；恢復學習沿用原進度和到期時間。「匯出 Markdown」由瀏覽器下載單一明文檔案，收錄這門課已儲存的筆記及已認收卡片。若選「刪除課程」，請在確認視窗核對課名與筆記、卡片數量；可先匯出，確認後無法在 App 內還原。
 
-兩台裝置登入後，App 以可休眠的 WebSocket 接收已提交的變更，再從 D1 讀取最新資料。若底稿過期，編輯頁會保留本機草稿並提供「查看已儲存版本」。重連或回到頁面時也會重新核對 D1。
+兩台裝置登入後，App 以可休眠的 WebSocket 接收已提交的變更，再從 D1 讀取最新資料。若底稿過期，編輯頁會保留本機草稿並提供「查看已儲存版本」。重連或回到頁面時也會重新核對 D1。登入失效時，未儲存的筆記草稿只以密文保留在當前分頁的記憶體。留在同一分頁重新登入並解鎖後，可從課程總覽取回。
 
-API 模式由 Worker 轉發。首次使用或更換基底網址時，須先同意才可列模型；已儲存的同意可在 AI 連線設定撤回。如果列模型或送出失敗，可從「查看轉發診斷」取得時間、固定 API 端點、HTTP 狀態及錯誤類型，或切回手動模式。瀏覽器主控台的 `[UtoMind AI]` 記錄同樣只有這些診斷資料。
+API 模式由 Worker 轉發。首次使用或更換基底網址時，須先同意才可列模型。課程總覽的「AI 連線設定」隨時可撤回草稿同意或已儲存的同意。如果列模型或送出失敗，可從「查看轉發診斷」取得時間、固定 API 端點、HTTP 狀態及錯誤類型，或切回手動模式。瀏覽器主控台的 `[UtoMind AI]` 記錄同樣只有這些診斷資料。
 
 正式的 `AI_RELAY_ENABLED` 預設為 `false`；只有經授權的 Workers Free 部署通過工單 14 的公網出站驗收後才可設為 `true`。`AI_RELAY_APP_HOSTS` 填入該部署服務本 App 的所有主機名稱（含仍啟用的 `workers.dev` 網址及自訂網域，以逗號分隔，不加通訊協定、路徑或連接埠）；這些名稱不能用作 AI 目的地。保持 `global_fetch_strictly_public`、關閉預覽網址及會記錄轉發資料的日誌與追蹤。測試入口以受控供應商模擬回應，不代表正式出站通過驗收。
 
@@ -49,7 +49,7 @@ npx wrangler deploy --config .env.production.wrangler.toml
 npx wrangler secret put OWNER_BOOTSTRAP_SECRET --config .env.production.wrangler.toml
 ```
 
-`build:deploy` 由已提交的程式碼建置瀏覽器、Worker 與對應原始碼封存；部署版的頁尾可下載該版本的 AGPL 原始碼。
+`build:deploy` 固定開始時的 `HEAD` 提交，在隔離目錄從同一份 Git 原始碼封存建置瀏覽器和 Worker。產物放回 `.artifacts/web/` 和 `worker/build/`；部署版的頁尾可下載該版本的 AGPL 原始碼。
 
 在最後一個指令輸入以 `openssl rand -hex 32` 獨立產生的初始化憑證，透過 HTTPS 在正式 App 初始化。每個 D1 只可初始化一位擁有者，成功後可移除 `OWNER_BOOTSTRAP_SECRET`。正式設定前仍需確認本方案符合 Workers Free 上限。
 
