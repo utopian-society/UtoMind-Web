@@ -1,6 +1,6 @@
 # OPAQUE 本機實驗（工單 01）
 
-以一筆合成測試資料驗證瀏覽器與 `worker-rs` 之間的註冊、登入和解鎖。Workers Free 的 CPU 門檻仍待授權實測，首版登入路線未決定。見 [免費方案量測 runbook](WORKERS-FREE.md)。
+以一筆合成測試資料驗證瀏覽器與 `worker-rs` 之間的註冊、登入和解鎖。Workers Free 實測的冷 `login/start` 超過每次請求 10 ms CPU 上限，首版採獨立登入憑證及本機主密語解鎖。見 [量測 runbook](WORKERS-FREE.md) 與 [2026-11-29 平台結果](WORKERS-FREE-2026-11-29.md)。
 
 ## 重做自動驗證
 
