@@ -4,7 +4,8 @@ import { defineConfig } from '@playwright/test';
 
 const artifactRoot = resolve('.artifacts');
 mkdirSync(artifactRoot, { recursive: true });
-const fixtureOrigin = 'http://127.0.0.1:8787';
+const fixtureOrigin = `http://127.0.0.1:${process.env.UTOMIND_FIXTURE_PORT ?? '8787'}`;
+const edgeOrigin = `http://127.0.0.1:${process.env.UTOMIND_EDGE_PORT ?? '8788'}`;
 const testRun = process.env.UTOMIND_E2E_DIR ?? mkdtempSync(resolve(artifactRoot, 'e2e-'));
 process.env.UTOMIND_E2E_DIR = testRun;
 process.env.UTOMIND_FIXTURE_LOG = resolve(testRun, 'fixture.log');
@@ -25,7 +26,7 @@ export default defineConfig({
     },
     {
       command: 'npm run dev > "$UTOMIND_EDGE_LOG" 2>&1',
-      url: 'http://127.0.0.1:8788',
+      url: edgeOrigin,
       timeout: 180_000,
       reuseExistingServer: false,
     },

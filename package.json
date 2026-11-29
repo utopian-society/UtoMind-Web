@@ -8,7 +8,7 @@
     "build:worker": "cd worker && worker-build --release --locked",
     "check": "svelte-check --tsconfig ./tsconfig.json",
     "db:migrate": "WRANGLER_SEND_METRICS=false wrangler d1 migrations apply DB --local --persist-to \"${UTOMIND_EDGE_STATE:-.artifacts/edge-state}\"",
-    "dev": "npm run build && npm run build:worker && npm run db:migrate && WRANGLER_SEND_METRICS=false wrangler dev --local --ip 127.0.0.1 --port 8788 --inspector-port 0 --persist-to \"${UTOMIND_EDGE_STATE:-.artifacts/edge-state}\" --show-interactive-dev-session=false",
+    "dev": "npm run build && npm run build:worker && npm run db:migrate && WRANGLER_SEND_METRICS=false wrangler dev --local --ip 127.0.0.1 --port \"${UTOMIND_EDGE_PORT:-8788}\" --inspector-port 0 --persist-to \"${UTOMIND_EDGE_STATE:-.artifacts/edge-state}\" --show-interactive-dev-session=false",
     "dev:fixture": "node tests/harness/dev.mjs",
     "test:install": "PLAYWRIGHT_BROWSERS_PATH=$PWD/.artifacts/playwright playwright install --only-shell chromium",
     "test": "PLAYWRIGHT_BROWSERS_PATH=$PWD/.artifacts/playwright playwright test"

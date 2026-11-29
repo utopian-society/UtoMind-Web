@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { expect, test } from '@playwright/test';
 import fixture from '../harness/fixture.json' with { type: 'json' };
 
-test.use({ baseURL: 'http://127.0.0.1:8788' });
+test.use({ baseURL: `http://127.0.0.1:${process.env.UTOMIND_EDGE_PORT ?? '8788'}` });
 
 test('正式入口未登入時鎖住筆記，測試憑證也不能讀寫', async ({ page, request }) => {
   await page.goto('/');
