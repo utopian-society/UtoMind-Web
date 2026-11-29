@@ -9,9 +9,9 @@ use crate::http::{
     ApiResult, Envelope, MAX_SAFE_JS_INTEGER, MAX_VERSION_DIGITS, Problem, is_uuid_v4, read_json,
 };
 use review::Rating;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
-use store::CardStore;
+use store::{CardStore, StoredCard};
 use worker::{Env, Method, Request, Response};
 
 const CARDS_PATH: &str = "/api/cards";
@@ -61,6 +61,14 @@ struct ReviewSubmission {
     rating: Rating,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DueCards {
+    cards: Vec<StoredCard>,
+    server_now: u64,
+    next_due_at: Option<u64>,
+}
+
 pub(crate) fn matches(path: &str) -> bool {
     path == CARDS_PATH || path.starts_with(CARD_PREFIX)
 }
@@ -88,11 +96,11 @@ pub(crate) async fn route(
         }
         let now = now();
         let (cards, next_due_at) = CardStore::new(env.d1("DB")?).due(now).await?;
-        return Ok(Response::from_json(&json!({
-            "cards": cards,
-            "serverNow": now,
-            "nextDueAt": next_due_at,
-        }))?);
+        return Ok(Response::from_json(&DueCards {
+            cards,
+            server_now: now,
+            next_due_at,
+        })?);
     }
 
     let suffix = path.strip_prefix(CARD_PREFIX).ok_or(Problem::NotFound)?;
