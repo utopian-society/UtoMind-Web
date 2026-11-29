@@ -99,9 +99,23 @@ pub(crate) async fn route(
         return Ok(Response::empty()?.with_status(204));
     }
 
-    let id = path
-        .strip_prefix(COURSE_PREFIX)
+    let course_path = path.strip_prefix(COURSE_PREFIX).ok_or(Problem::NotFound)?;
+    if let Some(id) = course_path
+        .strip_suffix("/snapshot")
         .filter(|id| is_uuid_v4(id))
+    {
+        if request.method() != Method::Get {
+            return Err(Problem::MethodNotAllowed("GET"));
+        }
+        let snapshot = CourseStore::new(env.d1("DB")?)
+            .snapshot(id)
+            .await?
+            .ok_or(Problem::NotFound)?;
+        return Ok(Response::from_json(&snapshot)?);
+    }
+
+    let id = is_uuid_v4(course_path)
+        .then_some(course_path)
         .ok_or(Problem::NotFound)?;
     let (course, status) = match request.method() {
         Method::Put => {

@@ -9,10 +9,11 @@ import { registerApiCardRewrites, registerCardRewrites } from './cards/card-rewr
 import { registerCourseGraduation } from './cards/course-graduation';
 import {
   acceptCards, cardReply, completeNewVersion, decryptFixtureCard, deleteOpenNote, evaluateReply,
-  holdNextCardWrite, openSavedNote, promptRequestId, promptRowAlias, requestIdFromPrompt, rowAliasFromPrompt, secondDevice,
+  holdNextCardWrite, openSavedNote, ownerAt, promptRequestId, promptRowAlias, requestIdFromPrompt, rowAliasFromPrompt, secondDevice,
   startCardGeneration, startNote, watchAcceptance,
 } from './cards/support';
 import { registerTodayReview } from './cards/today-review';
+import { exportMarkdown, ownerHeaders } from './course-support';
 
 // The card library and AI settings share one fixture owner; keep their tests sequential in this spec.
 test.describe.configure({ mode: 'default' });
@@ -37,6 +38,51 @@ registerCardLibrary();
 registerCardRewrites();
 registerTodayReview();
 registerCourseGraduation();
+
+test('仍匯出來源已刪的已認收卡片雙面，排除候選且保留複習狀態', async ({ page, browser }) => {
+  const course = '卡片匯出測試課程';
+  const { noteId, requestId } = await startCardGeneration(page, course);
+  const source = await page.request.get(`/api/notes/${noteId}`, { headers: ownerHeaders });
+  const { courseId } = await source.json();
+  const latex = String.raw`3 \cdot 4 = 12`;
+  await evaluateReply(page, JSON.stringify({ requestId, cards: [{
+    front: [{ type: 'paragraph', text: '原卡的題目' }],
+    back: [{ type: 'formula', latex }, { type: 'list', items: ['先乘再驗算', '或相加三次'] }],
+    sources: [{ id: 'summary', quote: '乘法表示等量相加。' }],
+  }] }));
+  const saved = watchAcceptance(page, 201);
+  await page.getByRole('article', { name: '候選卡片 1' }).getByRole('button', { name: '認收' }).click();
+  const { id } = await (await saved).json();
+  const reviewed = await page.request.post(`/api/cards/${id}/review`, {
+    headers: ownerAt(Date.now()), data: { courseVersion: 1, contentVersion: 1, scheduleVersion: 0, rating: 'good' },
+  });
+  expect(reviewed.status()).toBe(200);
+  await deleteOpenNote(page);
+  await expect(page.getByRole('heading', { name: course })).toBeVisible();
+  expect((await page.request.get(`/api/notes/${noteId}`, { headers: ownerHeaders })).status()).toBe(404);
+
+  const other = await secondDevice(browser, page);
+  try {
+    const device = await other.newPage();
+    const pending = await startCardGeneration(device, course);
+    await evaluateReply(device, cardReply(pending.requestId, ['summary'], '尚未認收的候選卡片'));
+    await expect(device.getByRole('article', { name: '候選卡片 1' })).toContainText('尚未認收的候選卡片');
+
+    const readCards = async () => (await page.request.get(`/api/cards?courseId=${courseId}`, { headers: ownerHeaders })).json();
+    const before = await readCards();
+    const { markdown } = await exportMarkdown(page);
+    expect(markdown).toContain('## 卡片\n\n### 卡片 1\n\n**正面**\n\n原卡的題目\n\n**背面**');
+    expect(markdown).toContain(`\`\`\`latex\n${latex}\n\`\`\``);
+    expect(markdown).toContain('先乘再驗算');
+    expect(markdown).toContain('或相加三次');
+    expect(markdown).not.toContain('尚未認收的候選卡片');
+    expect(markdown).not.toContain(noteId);
+    expect(markdown).not.toContain(id);
+    expect(await readCards()).toEqual(before);
+  } finally {
+    await other.close();
+  }
+});
 
 test('只從已儲存的完成版本複製更正後的出題依據', async ({ page, context }) => {
   await context.grantPermissions(['clipboard-read', 'clipboard-write']);

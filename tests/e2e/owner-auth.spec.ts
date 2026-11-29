@@ -3,7 +3,8 @@ import { argon2Sync, createDecipheriv, createHash, hkdfSync, randomUUID } from '
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { parseEnv } from 'node:util';
-import { expect, test, type Page, type Request } from '@playwright/test';
+import { expect, test, type Page, type Request, type Route } from '@playwright/test';
+import { exportMarkdown } from './course-support';
 import { exerciseNoteSync, exercisePanelSync, monitorSync, observeSocketClosure, syncPath } from './owner-sync';
 
 const edgeOrigin = `http://127.0.0.1:${process.env.UTOMIND_EDGE_PORT ?? '8788'}`;
@@ -155,6 +156,9 @@ test('正式 App 只初始化一位擁有者，獨立裝置登入、解鎖並同
     const dataKey = decrypt(wrappingKey, envelope, 'UtoMind owner data key envelope v1');
     const key = await crypto.subtle.importKey('raw', Uint8Array.from(dataKey), 'AES-GCM', false, ['encrypt']);
     const panelPrivate = await exercisePanelSync(owner, fresh, key, id, courseId, course, edgeD1);
+    const { markdown } = await exportMarkdown(fresh);
+    expect(markdown).toContain(`# ${course}\n`);
+    expect(markdown).toContain(`### ${title}\n`);
 
     const [freshCookie] = await freshContext.cookies(edgeOrigin);
     const [ownerCookie] = await owner.context().cookies(edgeOrigin);
@@ -170,9 +174,21 @@ test('正式 App 只初始化一位擁有者，獨立裝置登入、解鎖並同
     })).status()).toBe(403);
 
     const observing = await observeSocketClosure(await freshContext.newPage());
+    let hold!: (route: Route) => void;
+    const held = new Promise<Route>((resolve) => { hold = resolve; });
+    await fresh.route('**/api/courses/*/snapshot', hold, { times: 1 });
+    const lateDownloads: string[] = [];
+    fresh.on('download', (download) => lateDownloads.push(download.suggestedFilename()));
+    await fresh.getByRole('button', { name: '匯出 Markdown', exact: true }).click();
+    const pendingExport = await held;
+    const pendingSnapshot = await pendingExport.fetch();
+    expect(pendingSnapshot.status()).toBe(200);
     await fresh.getByRole('button', { name: '登出' }).click();
     expect(await observing.code).toBe(4001);
     await expect(signIn).toBeVisible();
+    await pendingExport.fulfill({ response: pendingSnapshot });
+    await expect.poll(() => pendingExport.request().failure()?.errorText).toBe('net::ERR_ABORTED');
+    expect(lateDownloads).toEqual([]);
     expect(await freshContext.cookies()).toEqual([]);
     expect((await request.get(notePath, { headers: replay })).status()).toBe(401);
     expect((await request.put(notePath, { headers: replay, data: saved.request().postDataJSON() })).status()).toBe(401);

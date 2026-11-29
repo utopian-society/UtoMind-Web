@@ -1,6 +1,6 @@
 use crate::http::Envelope;
 use serde::{Deserialize, Serialize};
-use worker::{D1Database, Error, Result};
+use worker::{D1Database, D1Result, Error, Result};
 
 pub(super) struct CourseStore(D1Database);
 
@@ -57,13 +57,52 @@ pub(super) struct CourseList {
     has_legacy_content: bool,
 }
 
+#[derive(Deserialize)]
+struct CourseContentRow {
+    id: String,
+    course_id: String,
+    envelope: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredCourseContent {
+    id: String,
+    course_id: String,
+    envelope: Envelope,
+}
+
+#[derive(Serialize)]
+pub(super) struct CourseSnapshot {
+    course: StoredCourse,
+    notes: Vec<StoredCourseContent>,
+    cards: Vec<StoredCourseContent>,
+}
+
+fn read_envelope(stored: &str) -> Result<Envelope> {
+    serde_json::from_str(stored)
+        .map_err(|_| Error::RustError("Invalid stored course envelope".into()))
+}
+
+fn read_course_content(result: &D1Result) -> Result<Vec<StoredCourseContent>> {
+    result
+        .results::<CourseContentRow>()?
+        .into_iter()
+        .map(|row| {
+            Ok(StoredCourseContent {
+                id: row.id,
+                course_id: row.course_id,
+                envelope: read_envelope(&row.envelope)?,
+            })
+        })
+        .collect()
+}
+
 impl CourseRow {
     fn into_course(self) -> Result<StoredCourse> {
-        let envelope = serde_json::from_str(&self.envelope)
-            .map_err(|_| Error::RustError("Invalid stored course envelope".into()))?;
         Ok(StoredCourse {
             metadata: self.metadata,
-            envelope,
+            envelope: read_envelope(&self.envelope)?,
         })
     }
 }
@@ -103,6 +142,39 @@ impl CourseStore {
             courses,
             has_legacy_content,
         })
+    }
+
+    pub async fn snapshot(&self, id: &str) -> Result<Option<CourseSnapshot>> {
+        let scope = &[id.into()];
+        // A concurrent rename, save or deletion cannot split these reads across commits.
+        let results = self
+            .0
+            .batch(vec![
+                self.0
+                    .prepare("SELECT id, status, version, envelope FROM courses WHERE id = ?1")
+                    .bind(scope)?,
+                self.0
+                    .prepare("SELECT id, course_id, envelope FROM notes WHERE course_id = ?1 ORDER BY rowid DESC")
+                    .bind(scope)?,
+                self.0
+                    .prepare("SELECT id, course_id, envelope FROM cards WHERE course_id = ?1 ORDER BY rowid DESC")
+                    .bind(scope)?,
+            ])
+            .await?;
+        let [course, notes, cards] = results.as_slice() else {
+            return Err(Error::RustError("Could not read course snapshot".into()));
+        };
+        if !results.iter().all(D1Result::success) {
+            return Err(Error::RustError("Could not read course snapshot".into()));
+        }
+        let Some(course) = course.results::<CourseRow>()?.into_iter().next() else {
+            return Ok(None);
+        };
+        Ok(Some(CourseSnapshot {
+            course: course.into_course()?,
+            notes: read_course_content(notes)?,
+            cards: read_course_content(cards)?,
+        }))
     }
 
     pub async fn save(

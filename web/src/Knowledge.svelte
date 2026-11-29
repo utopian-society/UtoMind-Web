@@ -1,10 +1,11 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onDestroy, onMount } from 'svelte';
   import CardLibrary from './CardLibrary.svelte';
   import CourseNotes from './CourseNotes.svelte';
   import TodayReview from './TodayReview.svelte';
   import type { AiSettingsRepository } from './lib/ai-settings';
   import type { CardRepository } from './lib/cards';
+  import { downloadCourseMarkdown } from './lib/course-markdown';
   import { CourseChangedError, type Course, type CourseRepository, type CourseStatus } from './lib/courses';
   import type { NoteRepository } from './lib/notes';
   import { getWorkspaceChanges } from './lib/workspace-sync';
@@ -28,6 +29,9 @@
   const renaming = $derived(renameBase !== null);
   let saving = $state(false);
   let saveError = $state('');
+  let exportingId = $state<string | null>(null);
+  let failedExportId = $state<string | null>(null);
+  const exportLifetime = new AbortController();
   let courseListRequest = 0;
   const courseById = $derived(new Map(savedCourses.map((course) => [course.id, course])));
   const selected = $derived(selectedId === null ? null : courseById.get(selectedId) ?? lastSelected);
@@ -106,6 +110,20 @@
     }
   }
 
+  async function exportCourse(id: string) {
+    if (exportingId !== null) return;
+    exportingId = id;
+    failedExportId = null;
+    try {
+      const snapshot = await courses.loadExportSnapshot(id, exportLifetime.signal);
+      if (!exportLifetime.signal.aborted) downloadCourseMarkdown(snapshot);
+    } catch {
+      if (!exportLifetime.signal.aborted) failedExportId = id;
+    } finally {
+      exportingId = null;
+    }
+  }
+
   async function saveName(event: SubmitEvent) {
     event.preventDefault();
     const name = nameDraft.trim();
@@ -137,6 +155,7 @@
       if (change.kind === 'course' || change.kind === 'reconcile') void readCourses().catch(() => {});
     });
   });
+  onDestroy(() => exportLifetime.abort());
 </script>
 
 {#snippet globalActions(disabled: boolean)}
@@ -201,6 +220,10 @@
         {/if}
         {#if selected && !renaming && !courseUnavailable}
           {@const course = selected}
+          <button type="button" class="secondary-button" onclick={() => exportCourse(course.id)}
+            disabled={opening || saving || loading || exportingId !== null}>
+            {exportingId === course.id ? '匯出中…' : '匯出 Markdown'}
+          </button>
           {#if course.status === 'active'}
             <button type="button" class="secondary-button" onclick={() => editName(course)} disabled={opening || saving || loading}>更改課名</button>
           {/if}
@@ -211,6 +234,7 @@
       {/snippet}
       {#snippet management()}
         {#if renaming}{@render nameForm()}{/if}
+        {#if failedExportId === selected?.id}<p role="alert">無法匯出完整的課程 Markdown，請重試。</p>{/if}
         {#if !renaming && saveError}
           <p role="alert">{saveError}</p>
           <button type="button" class="secondary-button" onclick={refreshCourses} disabled={saving || loading}>重新整理課程</button>
