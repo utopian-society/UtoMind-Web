@@ -5,7 +5,7 @@
   import CardEditor from './CardEditor.svelte';
   import CardSourceEditor from './CardSourceEditor.svelte';
   import SavedCardEditor from './SavedCardEditor.svelte';
-  import type { AiSettingsRepository } from './lib/ai-settings';
+  import type { AiSettingsRepository, ConsentedAiSettings } from './lib/ai-settings';
   import { hasCardContent, type CardSides } from './lib/card-content';
   import {
     buildCardDocument, cardSourceOptions, commitWithCardSource, evaluateCardReply, formatCardPrompt, InvalidCardReplyError,
@@ -14,7 +14,7 @@
   import { CardAlreadyExistsError, CardChangedError, NotebookChangedError, type CardRepository, type SavedCard } from './lib/cards';
   import { CourseChangedError, type CourseReference } from './lib/courses';
   import type { NoteRepository } from './lib/notes';
-  import { AiServiceError, requestAiCompletion, type AiSettings } from './lib/openai-client';
+  import { AiServiceError, relayUnavailable } from './lib/openai-client';
 
   type Rewrite = Readonly<{
     card: SavedCard;
@@ -30,7 +30,10 @@
   } = $props();
   type Candidate = CardDraft & Readonly<{ id: string }>;
   const rewrite = $derived('card' in target ? target : null);
-  let apiMode = $state(false);
+  let mode = $state<'manual' | 'api' | null>(null);
+  let relayEnabled = $state<boolean | null>(null);
+  let showSettings = $state(false);
+  const apiMode = $derived(relayEnabled === true && mode === 'api');
   let source = $state.raw<CardSource | null>(untrack(() => rewrite?.source ?? null));
   const prompt = $derived(source ? formatCardPrompt(source) : '');
   const sourceOptions = $derived(source ? cardSourceOptions(source) : []);
@@ -73,9 +76,15 @@
       : '來源筆記已變更、刪除或不再是已完成版本。請使用最新完成版本重新產生提示詞。';
   }
 
-  function switchMode(useApi: boolean) {
-    if (apiMode === useApi || busy) return;
-    apiMode = useApi;
+  function loadedSettings(enabled: boolean, consented: boolean) {
+    relayEnabled = enabled;
+    mode ??= enabled && consented ? 'api' : 'manual';
+  }
+
+  function switchMode(next: 'manual' | 'api') {
+    if (mode === next || busy || courseStale) return;
+    mode = next;
+    showSettings = false;
     clearSource();
     notice = '';
     error = '';
@@ -96,6 +105,9 @@
   }
 
   async function generate() {
+    if (busy || courseStale) return;
+    // A manual action taken during the settings read is an explicit mode choice.
+    mode ??= 'manual';
     busy = true;
     clearSource();
     notice = '';
@@ -131,8 +143,8 @@
     else error = '無法核對來源筆記，請重試。';
   }
 
-  async function generateWithApi(settings: AiSettings | null) {
-    if (!settings || busy) return;
+  async function generateWithApi(settings: ConsentedAiSettings | null) {
+    if (!aiSettings || !settings || busy || courseStale) return;
     busy = true;
     clearSource();
     notice = '';
@@ -142,7 +154,7 @@
       if (!current || lifetime.signal.aborted) return;
       source = current;
       notice = rewrite ? '正在向所選 AI 服務請求改寫建議…' : '正在向所選 AI 服務請求候選卡片…';
-      const text = await requestAiCompletion(settings, formatCardPrompt(current), lifetime.signal);
+      const text = await aiSettings.complete(settings, formatCardPrompt(current), lifetime.signal);
       notice = '';
       await preview(current, text);
     } catch (failure) {
@@ -244,20 +256,25 @@
   <h2>{heading}</h2>
   {#if aiSettings}
     <div class="modes" role="group" aria-label={rewrite ? '改寫方式' : '產卡方式'}>
-      <button type="button" class="secondary-button" aria-pressed={!apiMode} onclick={() => switchMode(false)} disabled={busy || courseStale}>手動模式</button>
-      <button type="button" class="secondary-button" aria-pressed={apiMode} onclick={() => switchMode(true)} disabled={busy || courseStale}>API 模式</button>
+      <button type="button" class="secondary-button" aria-pressed={!apiMode} onclick={() => switchMode('manual')} disabled={busy || courseStale}>手動模式</button>
+      <button type="button" class="secondary-button" aria-pressed={apiMode} onclick={() => switchMode('api')} disabled={busy || courseStale || relayEnabled !== true}>API 模式</button>
+      {#if !apiMode}
+        <button type="button" class="secondary-button" onclick={() => showSettings = !showSettings} aria-expanded={showSettings} disabled={busy}>AI 連線設定</button>
+      {/if}
     </div>
-  {/if}
-  {#if apiMode && aiSettings}
-    <p>按下送出後，瀏覽器會將這份已完成筆記的出題依據送到你設定的 AI 服務和模型。</p>
-    <AiConnectionSettings repository={aiSettings} disabled={busy}>
+    {#if apiMode}<p>按下送出後，Worker 會將這份已完成筆記的出題依據轉發給你設定的 AI 服務和模型。</p>{/if}
+    {#if relayEnabled === false && !showSettings}<p>{relayUnavailable}</p>{/if}
+    <AiConnectionSettings repository={aiSettings} visible={apiMode || showSettings} disabled={busy} onload={loadedSettings}>
       {#snippet children(settings)}
-        <button type="button" class="primary-button" onclick={() => generateWithApi(settings)} disabled={busy || courseStale || !settings}>
-          {rewrite ? '送出出題依據並請 AI 改寫' : '送出出題依據並產卡'}
-        </button>
+        {#if apiMode}
+          <button type="button" class="primary-button" onclick={() => generateWithApi(settings)} disabled={busy || courseStale || !settings}>
+            {rewrite ? '送出出題依據並請 AI 改寫' : '送出出題依據並產卡'}
+          </button>
+        {/if}
       {/snippet}
     </AiConnectionSettings>
-  {:else}
+  {/if}
+  {#if !apiMode}
     <p>複製提示詞到你選擇的 AI 聊天服務，再把回覆貼回此處。</p>
     <button type="button" class="secondary-button" onclick={generate} disabled={busy || courseStale}>產生純文字提示詞</button>
     {#if prompt}

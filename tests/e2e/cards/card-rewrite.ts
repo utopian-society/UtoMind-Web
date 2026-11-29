@@ -3,21 +3,21 @@ import fixture from '../../harness/fixture.json' with { type: 'json' };
 import { configureAi, mockKey, startAiService } from './ai-service';
 import {
   acceptCards, cardReply, completeNewVersion, decryptFixtureCard, evaluateReply, fixtureTime,
-  holdNextCardWrite, openSavedNote, ownerAt, promptRequestId, requestIdFromPrompt,
+  holdNextCardWrite, openSavedNote, ownerAt, promptRequestId, promptRowAlias, requestIdFromPrompt,
   secondDevice, startCardGeneration, watchAcceptance, watchCardEdit,
 } from './support';
 
 export function registerCardRewrites() {
   test('有卡片更新提醒且來源已重新完成時，可在手動模式請 AI 建議改寫並保留進度', async ({ page, context }) => {
     await context.grantPermissions(['clipboard-read', 'clipboard-write']);
-    const { noteId, rowId, requestId } = await startCardGeneration(page);
+    const { noteId, rowId, rowAlias, requestId } = await startCardGeneration(page);
     const now = Date.UTC(2000, 0, 2, 12);
     await page.context().setExtraHTTPHeaders(fixtureTime(now));
     const originalFront = '原卡題目含有舊事實';
     const accepted = watchAcceptance(page, 201);
     const [id, unchangedId] = await acceptCards(page, requestId, [
       { front: originalFront, sources: ['summary'] },
-      { front: '未受小結變動影響的卡', sources: [rowId] },
+      { front: '未受小結變動影響的卡', sources: [rowAlias] },
     ]);
     const { courseId, envelope: originalEnvelope } = (await accepted).request().postDataJSON();
     const path = `/api/cards/${id}`;
@@ -73,7 +73,7 @@ export function registerCardRewrites() {
     await evaluateReply(page, cardReply(firstRequest, [noteId]));
     await expect(card.getByRole('alert')).toContainText('AI 回覆的格式或來源引用不符合要求');
     await expect(suggestion).toHaveCount(0);
-    await evaluateReply(page, `\`\`\`json\n${cardReply(firstRequest, [rowId])}\n\`\`\``);
+    await evaluateReply(page, `\`\`\`json\n${cardReply(firstRequest, [await promptRowAlias(page)])}\n\`\`\``);
     await expect(suggestion).toContainText('三乘四是多少？');
     await expect(suggestion.getByRole('group', { name: '來源引用' })).toContainText('3 × 4 = 12');
     await suggestion.getByRole('radio', { name: '重設複習進度' }).check();
@@ -229,11 +229,11 @@ export function registerCardRewrites() {
 }
 
 export function registerApiCardRewrites() {
-  test('直連改寫拒絕舊版本的遲到回覆，重新請求後可採用並重設同一張卡的進度', async ({ page, browser, baseURL }) => {
-    const { noteId, requestId } = await startCardGeneration(page);
+  test('API 改寫拒絕舊版本的遲到回覆，重新請求後可採用並重設同一張卡的進度', async ({ page, browser, baseURL }) => {
+    const { noteId, rowId, rowAlias, requestId } = await startCardGeneration(page);
     const now = Date.UTC(2000, 0, 2, 12);
     await page.context().setExtraHTTPHeaders(fixtureTime(now));
-    const [id] = await acceptCards(page, requestId, [{ front: '等候改寫的原卡', sources: ['summary'] }]);
+    const [id] = await acceptCards(page, requestId, [{ front: '等候改寫的原卡', sources: [rowAlias, 'summary'] }]);
     const path = `/api/cards/${id}`;
     const rated = await page.request.post(`${path}/review`, { headers: ownerAt(now), data: { contentVersion: 1, scheduleVersion: 0, courseVersion: 1, rating: 'good' } });
     expect(rated.ok()).toBe(true);
@@ -249,11 +249,11 @@ export function registerApiCardRewrites() {
     let releaseReply!: () => void;
     const delayed = new Promise<void>((resolve) => { releaseReply = resolve; });
     const appOrigin = new URL(baseURL!).origin;
-    const service = await startAiService(appOrigin, async (prompt) => {
+    const service = await startAiService(async (prompt) => {
       signalPrompt(prompt);
       await delayed;
       const quote = prompt.includes(latestSummary) ? latestSummary : initialSummary;
-      return cardReply(requestIdFromPrompt(prompt), [{ id: 'summary', quote }], '直連改寫建議', '從最新小結改寫的答案');
+      return cardReply(requestIdFromPrompt(prompt), [{ id: 'summary', quote }], '轉發改寫建議', '從最新小結改寫的答案');
     });
     const other = await secondDevice(browser, page);
     try {
@@ -266,6 +266,9 @@ export function registerApiCardRewrites() {
       await apiMode.click();
       const submitLabel = '送出出題依據並請 AI 改寫';
       await configureAi(page, service.url, submitLabel);
+      await card.getByRole('button', { name: '放棄改寫' }).click();
+      await card.getByRole('button', { name: '請 AI 建議改寫' }).click();
+      await expect(apiMode).toHaveAttribute('aria-pressed', 'true');
       expect(service.received.map(({ path }) => path)).toEqual(['/provider/v1/models']);
 
       const workspace: Request[] = [];
@@ -277,20 +280,22 @@ export function registerApiCardRewrites() {
       const stalePrompt = await firstPrompt;
       expect(stalePrompt).toContain(initialSummary);
       expect(stalePrompt).not.toContain('等候改寫的原卡');
+      for (const internalId of [noteId, id, rowId, rowAlias]) expect(stalePrompt).not.toContain(internalId);
       await completeNewVersion(device, latestSummary);
       releaseReply();
       const suggestion = card.getByRole('article', { name: '改寫建議' });
       await expect(card.getByRole('alert')).toContainText('請使用最新完成版本重新取得改寫建議');
       await expect(suggestion).toHaveCount(0);
-      expect(workspace.every((request) => request.method() === 'GET')).toBe(true);
+      expect(workspace.every((request) => request.method() === 'GET' || new URL(request.url()).pathname === '/api/ai-relay/completions')).toBe(true);
 
       await send.click();
       await expect(suggestion).toContainText('從最新小結改寫的答案');
       await expect(suggestion.getByRole('group', { name: '來源引用' })).toContainText(latestSummary);
       const completion = service.received.at(-1)!;
       expect(completion).toMatchObject({ method: 'POST', path: '/provider/v1/chat/completions', headers: {
-        origin: appOrigin, authorization: `Bearer ${mockKey}`,
+        authorization: `Bearer ${mockKey}`,
       } });
+      expect(completion.headers.origin).toBeUndefined();
       const { messages } = JSON.parse(completion.body);
       expect(messages[0].content).toContain(latestSummary);
       expect(requestIdFromPrompt(messages[0].content)).not.toBe(requestIdFromPrompt(stalePrompt));
@@ -302,8 +307,9 @@ export function registerApiCardRewrites() {
       expect(await updated.json()).toMatchObject({ id, contentVersion: 2, scheduleVersion: 2, lastReviewedAt: null, dueAt: now });
       await expect(card.getByText('可首次複習')).toBeVisible();
       await expect(card.getByText('卡片更新提醒', { exact: true })).toHaveCount(0);
-      const exposed = workspace.map((request) => `${request.url()}\n${request.postData() ?? ''}`).join('\n');
-      for (const privateValue of [noteId, mockKey, latestSummary, '直連改寫建議']) {
+      const exposed = workspace.filter((request) => new URL(request.url()).pathname !== '/api/ai-relay/completions')
+        .map((request) => `${request.url()}\n${request.postData() ?? ''}`).join('\n');
+      for (const privateValue of [noteId, rowId, mockKey, latestSummary, '轉發改寫建議']) {
         expect(exposed).not.toContain(privateValue);
       }
     } finally {

@@ -86,6 +86,7 @@ pub(crate) enum Problem {
     CardChanged,
     CourseChanged,
     ReviewUnavailable,
+    Ai(crate::ai_relay::Failure),
     Internal,
 }
 
@@ -115,6 +116,7 @@ impl Problem {
             Self::CardChanged => (409, "card_changed"),
             Self::CourseChanged => (409, "course_changed"),
             Self::ReviewUnavailable => (409, "review_unavailable"),
+            Self::Ai(failure) => return failure.into_response(),
             Self::Internal => (500, "internal_error"),
         };
         let mut response = Response::from_json(&json!({ "error": code }))?.with_status(status);
