@@ -11,7 +11,7 @@
   import type { StructuredContent } from './lib/structured-content';
 
   let { initial, save, remove, onclose, cardGeneration }: {
-    initial: { id: string; version: number | null; document: CornellNote };
+    initial: { id: string; courseId: string; version: number | null; document: CornellNote };
     save: NoteRepository['save'];
     remove: NoteRepository['remove'];
     onclose: () => void;
@@ -60,7 +60,7 @@
   });
   let editor: HTMLDivElement;
 
-  const autosave = createNoteAutosave(startingPoint.version, (snapshot) => save(startingPoint.id, snapshot), (next) => {
+  const autosave = createNoteAutosave(startingPoint.version, (snapshot) => save(startingPoint.id, snapshot, startingPoint.courseId), (next) => {
     status = next;
   });
   onDestroy(autosave.dispose);

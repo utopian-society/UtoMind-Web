@@ -10,10 +10,14 @@
   import { CardChangedError, type CardRepository, type SavedCard } from './lib/cards';
   import type { NoteRepository } from './lib/notes';
 
-  let { notes, cards, aiSettings, onclose }: {
+  let { notes, cards, aiSettings, courseId, courseName, refreshCourseNames, backLabel, onclose }: {
     notes: NoteRepository;
     cards: CardRepository;
     aiSettings?: AiSettingsRepository;
+    courseId?: string;
+    courseName: (id: string) => string;
+    refreshCourseNames: () => Promise<void>;
+    backLabel: string;
     onclose: () => void;
   } = $props();
   let saved = $state.raw<CardSourceCheck[]>([]);
@@ -29,7 +33,9 @@
     loadFailed = false;
     saveError = null;
     try {
-      saved = await checkCardSources(notes, await cards.list());
+      const loaded = await cards.list(courseId);
+      if (courseId === undefined && loaded.length > 0) await refreshCourseNames();
+      saved = await checkCardSources(notes, loaded);
     } catch {
       loadFailed = true;
     } finally {
@@ -86,11 +92,11 @@
   onMount(() => { void refresh(); });
 </script>
 
-<button type="button" class="back-link" onclick={onclose} disabled={saving || editing !== null}>← 返回筆記列表</button>
+<button type="button" class="back-link" onclick={onclose} disabled={saving || editing !== null}>← {backLabel}</button>
 <header class="section-header">
   <div>
-    <p class="eyebrow">知識學習</p>
-    <h1>卡庫</h1>
+    <p class="eyebrow">知識學習{courseId ? ` · ${courseName(courseId)}` : ''}</p>
+    <h1>{courseId ? '課程卡片' : '卡庫'}</h1>
   </div>
   <button type="button" class="secondary-button" onclick={refresh} disabled={loading || saving || editing !== null}>重新整理卡庫</button>
 </header>
@@ -99,7 +105,7 @@
 {:else if loadFailed}
   <p role="alert">無法讀取卡庫。 <button type="button" class="secondary-button" onclick={refresh}>重新整理</button></p>
 {:else if saved.length === 0}
-  <p>卡庫還沒有已認收的卡片。</p>
+  <p>{courseId ? '這門課程' : '卡庫'}還沒有已認收的卡片。</p>
 {:else}
   {#each saved as entry (entry.card.id)}
     {@const { card, status } = entry}
@@ -108,6 +114,7 @@
         <h2>卡片 <code>{card.id.slice(0, 8)}</code></h2>
         {#if card.lastReviewedAt === null}<span>可首次複習</span>{/if}
       </header>
+      {#if courseId === undefined}<p>課程：{courseName(card.courseId)}</p>{/if}
       {#if 'acknowledgedDocument' in entry}
         <p><strong>卡片更新提醒</strong>：{status === 'deleted' ? '來源筆記已刪除。' : '來源引用的內容已變更。'}</p>
       {:else if status === 'unavailable'}
