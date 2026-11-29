@@ -197,7 +197,7 @@
     error = '';
     try {
       const document = await buildCardDocument(candidate, source);
-      await commitWithCardSource(notes, source, (generation) => cards.create(candidate.id, document, generation));
+      await commitWithCardSource(notes, source, (generation, courseId) => cards.create(candidate.id, document, generation, courseId));
       skip(candidate.id);
       notice = '卡片已認收，可到卡庫查看。';
     } catch (failure) {

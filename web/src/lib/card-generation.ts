@@ -23,7 +23,7 @@ async function readSourceSnapshot(notes: NoteRepository, noteId: string) {
   if (!saved) throw new StaleCardSourceError();
   const source = await getQuestionSource(saved);
   if (!source) throw new StaleCardSourceError();
-  return { source, notebookGeneration: snapshot.notebookGeneration };
+  return { source, courseId: saved.courseId, notebookGeneration: snapshot.notebookGeneration };
 }
 
 export async function loadCardSource(notes: NoteRepository, noteId: string): Promise<CardSource> {
@@ -38,12 +38,12 @@ export async function loadCardRewriteSource(notes: NoteRepository, { noteId, ref
   return { ...source, mode: 'rewrite', requestId: crypto.randomUUID(), referenceIds: references.map(({ id }) => id) };
 }
 
-async function verifySource(notes: NoteRepository, expected: CardSource): Promise<number> {
-  const { source, notebookGeneration } = await readSourceSnapshot(notes, expected.noteId);
+async function verifySource(notes: NoteRepository, expected: CardSource) {
+  const { source, courseId, notebookGeneration } = await readSourceSnapshot(notes, expected.noteId);
   if (source.completionVersion !== expected.completionVersion) {
     throw new StaleCardSourceError();
   }
-  return notebookGeneration;
+  return { courseId, notebookGeneration };
 }
 
 function referenceAliases(source: CardSource) {
@@ -179,19 +179,19 @@ export async function buildCardDocument(draft: CardDraft, source: CardSource): P
   };
 }
 
-/** A guarded write accepts only the notebook generation, never the source identity. */
+/** A guarded write accepts the notebook generation and course, never the source identity. */
 export async function commitWithCardSource<T>(
   notes: NoteRepository,
   source: CardSource,
-  write: (notebookGeneration: number) => Promise<T>,
+  write: (notebookGeneration: number, courseId: string) => Promise<T>,
 ): Promise<T> {
-  const generation = await verifySource(notes, source);
+  const current = await verifySource(notes, source);
   try {
-    return await write(generation);
+    return await write(current.notebookGeneration, current.courseId);
   } catch (error) {
     if (!(error instanceof NotebookChangedError)) throw error;
     const latest = await verifySource(notes, source);
-    if (latest === generation) throw error;
-    return write(latest);
+    if (latest.notebookGeneration === current.notebookGeneration) throw error;
+    return write(latest.notebookGeneration, latest.courseId);
   }
 }

@@ -4,7 +4,7 @@ import { verifyCornellConfirmation } from './cornell-review';
 import { buildNoteIndex, canSearchNotes, prepareNoteSearch } from './note-search';
 import { requestWorkspace, type WorkspaceRequest } from './workspace-request';
 
-export type NoteVersion = Readonly<{ id: string; version: number }>;
+export type NoteVersion = Readonly<{ id: string; version: number; courseId: string }>;
 export type NoteListEntry = NoteVersion & Readonly<{ displayName: string | null }>;
 export type SavedNote = NoteVersion & Readonly<{ document: CornellNote }>;
 
@@ -15,12 +15,12 @@ export type NotebookSnapshot = Readonly<{
 }>;
 
 export interface NoteRepository {
-  list(): Promise<NoteListEntry[]>;
-  search(query: string): Promise<NoteListEntry[]>;
+  list(courseId: string): Promise<NoteListEntry[]>;
+  search(query: string, courseId?: string): Promise<NoteListEntry[]>;
   snapshot(): Promise<NotebookSnapshot>;
   load(id: string): Promise<SavedNote>;
-  save(id: string, document: CornellNote): Promise<NoteVersion>;
-  remove(note: NoteVersion): Promise<void>;
+  save(id: string, document: CornellNote, courseId: string): Promise<NoteVersion>;
+  remove(note: Pick<NoteVersion, 'id' | 'version'>): Promise<void>;
 }
 
 export class NotesRequestError extends Error {
@@ -32,11 +32,12 @@ export class NotesRequestError extends Error {
 function readVersion(value: unknown): NoteVersion {
   if (typeof value !== 'object' || value === null
     || !('id' in value) || !isUuidV4(value.id)
+    || !('courseId' in value) || !isUuidV4(value.courseId)
     || !('version' in value) || typeof value.version !== 'number'
     || !Number.isSafeInteger(value.version) || value.version < 1) {
     throw new Error('Invalid note metadata');
   }
-  return { id: value.id, version: value.version };
+  return { id: value.id, version: value.version, courseId: value.courseId };
 }
 
 function notePath(id: string): string {
@@ -71,8 +72,8 @@ export function createNoteRepository(
     return readCornellNote(await decryptJson(dataKey, `cornell-note:${id}`, envelope));
   }
 
-  async function readSaved({ id, version, envelope }: StoredNote): Promise<SavedNote> {
-    return { id, version, document: await verifyCornellConfirmation(await readDocument(id, envelope)) };
+  async function readSaved({ envelope, ...metadata }: StoredNote): Promise<SavedNote> {
+    return { ...metadata, document: await verifyCornellConfirmation(await readDocument(metadata.id, envelope)) };
   }
 
   async function load(id: string): Promise<SavedNote> {
@@ -81,8 +82,10 @@ export function createNoteRepository(
     return readSaved(stored);
   }
 
-  async function readNotebook() {
-    const result = await readJson('/api/notes/snapshot');
+  async function readNotebook(courseId?: string) {
+    if (courseId !== undefined && !isUuidV4(courseId)) throw new Error('Invalid course ID');
+    const scope = courseId === undefined ? '' : `?courseId=${courseId}`;
+    const result = await readJson(`/api/notes/snapshot${scope}`);
     if (typeof result !== 'object' || result === null
       || !('notebookGeneration' in result) || typeof result.notebookGeneration !== 'number'
       || !Number.isSafeInteger(result.notebookGeneration) || result.notebookGeneration < 0
@@ -93,19 +96,21 @@ export function createNoteRepository(
     const stored = new Map<string, StoredNote>();
     for (const entry of result.notes) {
       const note = readStored(entry);
-      if (stored.has(note.id)) throw new Error('Duplicate note in notebook snapshot');
+      if (stored.has(note.id) || (courseId !== undefined && note.courseId !== courseId)) {
+        throw new Error('Invalid note in notebook snapshot');
+      }
       stored.set(note.id, note);
     }
     return { notebookGeneration: result.notebookGeneration, stored };
   }
 
   return {
-    async list() {
-      const { stored } = await readNotebook();
+    async list(courseId) {
+      const { stored } = await readNotebook(courseId);
       const entries: NoteListEntry[] = [];
-      for (const { id, version, envelope } of stored.values()) {
-        const document = await readDocument(id, envelope).catch(() => null);
-        entries.push({ id, version, displayName: document ? noteDisplayName(document) : null });
+      for (const { envelope, ...metadata } of stored.values()) {
+        const document = await readDocument(metadata.id, envelope).catch(() => null);
+        entries.push({ ...metadata, displayName: document ? noteDisplayName(document) : null });
       }
       return entries;
     },
@@ -121,13 +126,13 @@ export function createNoteRepository(
       };
     },
 
-    async search(query) {
+    async search(query, courseId) {
       if (!canSearchNotes(query)) return [];
       const search = await prepareNoteSearch(searchKey, query);
       const result = await readJson('/api/notes/search', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ positions: search.positions }),
+        body: JSON.stringify({ positions: search.positions, courseId }),
       });
       if (typeof result !== 'object' || result === null || !('notes' in result) || !Array.isArray(result.notes)) {
         throw new Error('Invalid note search response');
@@ -135,17 +140,18 @@ export function createNoteRepository(
 
       const matches: NoteListEntry[] = [];
       for (const candidate of result.notes) {
-        const { id, version, envelope } = readStored(candidate);
+        const { envelope, ...metadata } = readStored(candidate);
+        if (courseId !== undefined && metadata.courseId !== courseId) throw new Error('Search result outside course');
         // An unreadable candidate cannot be confirmed, and need not hide readable notes.
-        const document = await readDocument(id, envelope).catch(() => null);
-        if (document && search.matches(document)) matches.push({ id, version, displayName: noteDisplayName(document) });
+        const document = await readDocument(metadata.id, envelope).catch(() => null);
+        if (document && search.matches(document)) matches.push({ ...metadata, displayName: noteDisplayName(document) });
       }
       return matches;
     },
 
     load,
 
-    async save(id, document) {
+    async save(id, document, courseId) {
       const path = notePath(id);
       const validated = await verifyCornellConfirmation(readCornellNote(document));
       const [envelope, searchIndex] = await Promise.all([
@@ -155,9 +161,9 @@ export function createNoteRepository(
       const version = readVersion(await readJson(path, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...envelope, searchIndex }),
+        body: JSON.stringify({ ...envelope, searchIndex, courseId }),
       }));
-      if (version.id !== id) throw new Error('Note response does not match');
+      if (version.id !== id || version.courseId !== courseId) throw new Error('Note response does not match');
       return version;
     },
 

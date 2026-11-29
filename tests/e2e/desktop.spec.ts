@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { enterTestCourse } from './course-support';
 
 test('在桌面首頁只有知識學習開放', async ({ page }) => {
   await page.goto('/');
@@ -10,8 +11,7 @@ test('在桌面首頁只有知識學習開放', async ({ page }) => {
 });
 
 test('Cornell 筆記的顯示名稱優先，未設定時顯示筆記標題', async ({ page }) => {
-  await page.goto('/');
-  await page.getByRole('button', { name: /知識學習/ }).click();
+  await enterTestCourse(page);
   await page.getByRole('button', { name: '建立 Cornell 筆記' }).click();
 
   const title = page.getByRole('textbox', { name: '筆記標題', exact: true });
@@ -25,16 +25,14 @@ test('Cornell 筆記的顯示名稱優先，未設定時顯示筆記標題', asy
 
   await name.fill('生物課隨想');
   await back.click();
-  await page.reload();
-  await page.getByRole('button', { name: /知識學習/ }).click();
+  await enterTestCourse(page);
   await page.getByRole('button', { name: '開啟 Cornell 筆記 生物課隨想' }).click();
   await expect(title).toHaveValue('植物如何取得能量？');
   await expect(name).toHaveValue('生物課隨想');
 });
 
 test('未確認作答也能儲存，依序開啟核對與小結', async ({ page }) => {
-  await page.goto('/');
-  await page.getByRole('button', { name: /知識學習/ }).click();
+  await enterTestCourse(page);
   await page.getByRole('button', { name: '建立 Cornell 筆記' }).click();
 
   const row = (number: number) => page.getByRole('group', { name: `筆記列 ${number}` });
@@ -68,8 +66,7 @@ test('未確認作答也能儲存，依序開啟核對與小結', async ({ page 
   await expect(page.getByRole('status')).toHaveText(/^已儲存 · 版本 \d+$/);
   await back.click();
 
-  await page.reload();
-  await page.getByRole('button', { name: /知識學習/ }).click();
+  await enterTestCourse(page);
   const open = page.getByRole('button', { name: `開啟 Cornell 筆記 ${id.slice(0, 8)}` });
   await open.click();
   await expect(notebook).toContainText(cue);
@@ -89,8 +86,7 @@ test('未確認作答也能儲存，依序開啟核對與小結', async ({ page 
 });
 
 test('從雙欄筆記本可刪除單一筆記列，輸入過的內容須確認才刪除', async ({ page }) => {
-  await page.goto('/');
-  await page.getByRole('button', { name: /知識學習/ }).click();
+  await enterTestCourse(page);
   await page.getByRole('button', { name: '建立 Cornell 筆記' }).click();
   const first = page.getByRole('group', { name: '筆記列 1', exact: true });
   const second = page.getByRole('group', { name: '筆記列 2', exact: true });
@@ -121,8 +117,7 @@ test('從雙欄筆記本可刪除單一筆記列，輸入過的內容須確認�
 });
 
 test('可從 LaTeX 符號下拉表建立公式，並在原公式的游標位置插入符號', async ({ page }) => {
-  await page.goto('/');
-  await page.getByRole('button', { name: /知識學習/ }).click();
+  await enterTestCourse(page);
   await page.getByRole('button', { name: '建立 Cornell 筆記' }).click();
   await page.getByRole('textbox', { name: '提示題' }).fill('如何表示角度？');
   await page.getByRole('button', { name: '確認提示題' }).click();
@@ -146,8 +141,7 @@ test('可從 LaTeX 符號下拉表建立公式，並在原公式的游標位置�
 
 test('儲存失敗時保留未儲存草稿，重試成功才標示已儲存', async ({ page }) => {
   await page.route(/\/api\/notes\/[0-9a-f-]{36}$/, (route) => route.fulfill({ status: 503 }), { times: 1 });
-  await page.goto('/');
-  await page.getByRole('button', { name: /知識學習/ }).click();
+  await enterTestCourse(page);
   await page.getByRole('button', { name: '建立 Cornell 筆記' }).click();
 
   const cue = page.getByRole('textbox', { name: '提示題' });

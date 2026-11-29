@@ -3,7 +3,7 @@
   import ContentField from './ContentField.svelte';
   import { ReviewUnavailableError, type CardRepository, type ReviewRating, type SavedCard } from './lib/cards';
 
-  let { cards, onclose }: { cards: CardRepository; onclose: () => void } = $props();
+  let { cards, backLabel, onclose }: { cards: CardRepository; backLabel: string; onclose: () => void } = $props();
 
   const ratings: ReadonlyArray<{ value: ReviewRating; label: string }> = [
     { value: 'again', label: '無法作答' },
@@ -85,7 +85,7 @@
 
 <svelte:document onvisibilitychange={() => { if (document.visibilityState === 'visible') void refresh(); }} />
 
-<button type="button" class="back-link" onclick={onclose}>← 返回筆記列表</button>
+<button type="button" class="back-link" onclick={onclose}>← {backLabel}</button>
 <header class="section-header">
   <div>
     <p class="eyebrow">知識學習</p>

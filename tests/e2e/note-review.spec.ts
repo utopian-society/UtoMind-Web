@@ -3,10 +3,10 @@ import { importContentKeys } from '../../web/src/lib/content-crypto';
 import { getNoteSearchFields, getQuestionSource } from '../../web/src/lib/cornell-review';
 import { createNoteRepository } from '../../web/src/lib/notes';
 import fixture from '../harness/fixture.json' with { type: 'json' };
+import { enterTestCourse } from './course-support';
 
 async function openBlankNote(page: Page) {
-  await page.goto('/');
-  await page.getByRole('button', { name: /知識學習/ }).click();
+  await enterTestCourse(page);
   await page.getByRole('button', { name: '建立 Cornell 筆記' }).click();
 }
 

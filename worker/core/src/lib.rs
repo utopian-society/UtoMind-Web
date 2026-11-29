@@ -1,6 +1,7 @@
 mod ai_relay;
 mod ai_settings;
 mod cards;
+mod courses;
 mod http;
 mod notes;
 
@@ -27,6 +28,9 @@ pub async fn serve_workspace(
         }
         Some(owner) if cards::matches(&request.path()) => {
             cards::route(request, env, owner, now).await
+        }
+        Some(owner) if courses::matches(&request.path()) => {
+            courses::route(request, env, owner).await
         }
         Some(owner) => notes::route(request, env, owner).await,
         None => Err(Problem::Unauthorized),

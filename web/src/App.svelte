@@ -3,13 +3,15 @@
   import Knowledge from './Knowledge.svelte';
   import type { AiSettingsRepository } from './lib/ai-settings';
   import type { CardRepository } from './lib/cards';
+  import type { CourseRepository } from './lib/courses';
   import type { NoteRepository } from './lib/notes';
   import './style.css';
 
   const brandIcon = new URL('./assets/utomind-icon.svg?no-inline', import.meta.url).href;
-  let { notes, cards, aiSettings }: {
+  let { notes, cards, courses, aiSettings }: {
     notes?: NoteRepository;
     cards?: CardRepository;
+    courses?: CourseRepository;
     aiSettings?: AiSettingsRepository;
   } = $props();
   let inKnowledge = $state(false);
@@ -28,8 +30,8 @@
 </header>
 
 <main class="page">
-  {#if inKnowledge && notes}
-    <Knowledge {notes} {cards} {aiSettings} onhome={goHome} />
+  {#if inKnowledge && notes && courses}
+    <Knowledge {notes} {cards} {courses} {aiSettings} onhome={goHome} />
   {:else if inKnowledge}
     <button type="button" class="back-link" onclick={goHome}>← 返回首頁</button>
     <h1>知識學習</h1>

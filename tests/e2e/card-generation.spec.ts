@@ -77,8 +77,9 @@ test('只從已儲存的完成版本複製更正後的出題依據', async ({ pa
 test('產卡取材、評估及認收都只讀取整冊密文快照', async ({ page }) => {
   const reads: string[] = [];
   page.on('request', (request) => {
-    const { pathname, search } = new URL(request.url());
-    if (request.method() === 'GET' && pathname.startsWith('/api/notes/')) reads.push(pathname + search);
+    const { pathname, search, searchParams } = new URL(request.url());
+    const courseList = pathname === '/api/notes/snapshot' && searchParams.has('courseId');
+    if (request.method() === 'GET' && pathname.startsWith('/api/notes/') && !courseList) reads.push(pathname + search);
   });
   const { rowAlias, requestId } = await startCardGeneration(page);
   await acceptCards(page, requestId, [{ front: '只從整冊快照取材', sources: [rowAlias] }]);
