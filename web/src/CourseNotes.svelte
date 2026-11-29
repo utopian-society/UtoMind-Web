@@ -1,11 +1,12 @@
 <script lang="ts">
-  import { onMount, untrack, type Snippet } from 'svelte';
+  import { onMount, tick, untrack, type Snippet } from 'svelte';
   import CardGeneration from './CardGeneration.svelte';
   import NoteEditor from './NoteEditor.svelte';
   import type { AiSettingsRepository } from './lib/ai-settings';
   import type { CardRepository } from './lib/cards';
   import { newCornellNote } from './lib/cornell';
   import type { Course } from './lib/courses';
+  import type { NoteDraft } from './lib/note-draft';
   import { canSearchNotes } from './lib/note-search';
   import type { NoteListEntry, NoteRepository, SavedNote } from './lib/notes';
   import { getWorkspaceChanges } from './lib/workspace-sync';
@@ -29,8 +30,10 @@
   let savedNotes = $state.raw<NoteListEntry[]>([]);
   let loadingList = $state(true);
   let openingId = $state<string | null>(null);
+  let openingCourseId: string | null = null;
+  let openingChanged = $state(false);
   let error = $state('');
-  let active = $state.raw<(Omit<SavedNote, 'version'> & { version: number | null }) | null>(null);
+  let active = $state.raw<NoteDraft | null>(null);
   let searchText = $state('');
   let searchAll = $state(false);
   let submittedQuery = $state<{ text: string; all: boolean } | null>(null);
@@ -66,6 +69,9 @@
 
   const subscribe = getWorkspaceChanges();
   onMount(() => subscribe((change) => {
+    if (openingId !== null && (change.kind === 'reconcile'
+      || (change.kind === 'note' && change.id === openingId)
+      || (change.kind === 'course' && change.id === openingCourseId))) openingChanged = true;
     if (change.kind === 'course' && change.deleted) savedNotes = savedNotes.filter((note) => note.courseId !== change.id);
     if (!visible || active || courseUnavailable) return;
     const allCourses = submittedQuery?.all === true;
@@ -88,15 +94,24 @@
     void refreshList();
   }
 
-  async function openNote(id: string) {
+  async function openNote({ id, courseId }: NoteListEntry) {
     openingId = id;
+    openingCourseId = courseId;
     error = '';
     try {
-      active = await notes.load(id);
+      let loaded: SavedNote;
+      do {
+        openingChanged = false;
+        loaded = await notes.load(id);
+      } while (openingChanged);
+      active = loaded;
+      // Keep collecting changes until the editor has its own subscription.
+      await tick();
     } catch {
       error = '無法開啟這份筆記，請重試。';
     } finally {
       openingId = null;
+      openingCourseId = null;
     }
   }
 
@@ -114,7 +129,7 @@
 
 {#if active && visible}
   {@const opened = active}
-  <NoteEditor initial={opened} courseLabel={courseName(opened.courseId)} {notes} onclose={closeNote}
+  <NoteEditor initial={opened} courseLabel={courseName(opened.courseId)} {notes} onclose={closeNote} reconcileOnOpen={openingChanged}
     currentCourse={opened.courseId === course.id ? (courseUnavailable ? null : course) : findCourse(opened.courseId)}
     ongraduate={(base) => ongraduate({ id: base.courseId, version: base.courseVersion })}>
     {#snippet cardGeneration(id, base, unavailable)}
@@ -179,7 +194,7 @@
             aria-label={`開啟 Cornell 筆記 ${note.displayName ?? note.id.slice(0, 8)}`}
             aria-describedby={submittedQuery?.all ? `note-course-${note.id}` : undefined}
             disabled={busy || openingId !== null || loadingList}
-            onclick={() => openNote(note.id)}
+            onclick={() => openNote(note)}
           >
             <strong>
               {#if note.displayName}{note.displayName}

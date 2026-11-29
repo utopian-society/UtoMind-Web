@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, tick, untrack, type Snippet } from 'svelte';
+  import { getContext, onMount, tick, untrack, type Snippet } from 'svelte';
   import ContentField from './ContentField.svelte';
   import ContentToolbar from './ContentToolbar.svelte';
   import RecallReview from './RecallReview.svelte';
@@ -8,18 +8,21 @@
   import { cornellSteps, newCornellRow, type CornellNote, type CornellRow, type CornellStep } from './lib/cornell';
   import { confirmCornellNote, reviewCornellNote, reviseCornellNote } from './lib/cornell-review';
   import { CourseChangedError, type Course, type CourseReference } from './lib/courses';
+  import { noteDraftCapture, type NoteDraft, type RegisterNoteDraft } from './lib/note-draft';
   import { NotesRequestError, type NoteRepository, type SavedNote } from './lib/notes';
   import type { StructuredContent } from './lib/structured-content';
   import { getWorkspaceChanges } from './lib/workspace-sync';
 
-  let { initial, courseLabel, currentCourse, notes, onclose, ongraduate, cardGeneration }: {
-    initial: Omit<SavedNote, 'version'> & { version: number | null };
+  let { initial, courseLabel, currentCourse, notes, onclose, ongraduate, cardGeneration, onrestore, reconcileOnOpen = false }: {
+    initial: NoteDraft;
     courseLabel: string;
     currentCourse: Course | null | undefined;
     notes: NoteRepository;
     onclose: () => void;
-    ongraduate: (base: CourseReference) => Promise<void>;
+    ongraduate?: (base: CourseReference) => Promise<void>;
     cardGeneration?: Snippet<[string, CourseReference, boolean]>;
+    onrestore?: () => void;
+    reconcileOnOpen?: boolean;
   } = $props();
 
   const startingPoint = untrack(() => initial);
@@ -80,6 +83,7 @@
   let reconciling = false;
   let reconcilePending = false;
   const subscribe = getWorkspaceChanges();
+  const registerDraft = getContext<RegisterNoteDraft | undefined>(noteDraftCapture);
 
   const autosave = createNoteAutosave(startingPoint.version, async (snapshot, baseVersion) => {
     try {
@@ -95,6 +99,7 @@
     status = next;
     if (reconcilePending && next.phase !== 'saving') reconcile();
   });
+  if (untrack(() => onrestore)) autosave.restore(startingPoint.document);
 
   function holdDraft() {
     saveConflict = true;
@@ -162,6 +167,7 @@
   }
 
   onMount(() => {
+    const unregisterDraft = registerDraft?.(() => status.phase === 'idle' ? undefined : { ...base, version: status.version, document });
     const unsubscribe = subscribe((change) => {
       if (change.kind === 'reconcile'
         || (change.kind === 'course' && change.id === base.courseId)
@@ -169,7 +175,10 @@
         reconcile();
       }
     });
+    onrestore?.();
+    if (onrestore || reconcileOnOpen) reconcile();
     return () => {
+      unregisterDraft?.();
       unsubscribe();
       disposed = true;
       autosave.dispose();
@@ -295,6 +304,7 @@
   }
 
   async function graduate(saveDraft: boolean) {
+    if (!ongraduate) return;
     const choosing = graduation === 'choose';
     graduation = 'submitting';
     graduationError = '';
@@ -355,7 +365,7 @@
   }
 </script>
 
-<button type="button" class="back-link" onclick={close} disabled={leaving || confirming || deleting || graduation !== 'idle'}>← 返回筆記列表</button>
+<button type="button" class="back-link" onclick={close} disabled={leaving || confirming || deleting || graduation !== 'idle'}>← {onrestore ? '返回課程總覽' : '返回筆記列表'}</button>
 <header class="section-header">
   <div>
     <p class="eyebrow">知識學習 · Cornell 筆記 · {courseLabel}</p>
@@ -383,7 +393,7 @@
         disabled={status.phase !== 'idle' || leaving || confirming || deleting || graduation !== 'idle'}
       >刪除筆記</button>
     {/if}
-    {#if !readOnly && !missing && !saveConflict}
+    {#if ongraduate && !readOnly && !missing && !saveConflict}
       <button type="button" class="secondary-button" onclick={startGraduation}
         disabled={status.phase === 'saving' || leaving || confirming || deleting || graduation !== 'idle'}>標為已畢業</button>
     {/if}
@@ -566,10 +576,10 @@
 </div>
 {/if}
 
-{#if hasCardTools}
+{#if hasCardTools && cardGeneration}
   <div hidden={!(invalidated && !canGenerate) && (status.phase !== 'idle' || document.step !== 'summary' || !canGenerate)}
     inert={deleting || graduation !== 'idle'}>
-    {@render cardGeneration?.(base.id, base, !canGenerate)}
+    {@render cardGeneration(base.id, base, !canGenerate)}
   </div>
 {/if}
 

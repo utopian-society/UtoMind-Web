@@ -1,30 +1,38 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
   import { SvelteSet } from 'svelte/reactivity';
+  import AiConnectionSettings from './AiConnectionSettings.svelte';
   import CardLibrary from './CardLibrary.svelte';
   import CourseNotes from './CourseNotes.svelte';
+  import NoteEditor from './NoteEditor.svelte';
   import TodayReview from './TodayReview.svelte';
   import type { AiSettingsRepository } from './lib/ai-settings';
   import type { CardRepository } from './lib/cards';
   import { downloadCourseMarkdown } from './lib/course-markdown';
   import { CourseChangedError, type Course, type CourseDeletionScope, type CourseRepository, type CourseStatus } from './lib/courses';
+  import type { NoteDraft, NoteDraftRecovery } from './lib/note-draft';
   import type { NoteRepository } from './lib/notes';
   import { getWorkspaceChanges } from './lib/workspace-sync';
 
-  let { notes, cards, courses, aiSettings, onhome }: {
+  let { notes, cards, courses, aiSettings, noteDrafts, realtimeSync, onhome }: {
     notes: NoteRepository;
     cards?: CardRepository;
     courses: CourseRepository;
     aiSettings?: AiSettingsRepository;
+    noteDrafts?: NoteDraftRecovery;
+    realtimeSync: boolean;
     onhome: () => void;
   } = $props();
 
   let savedCourses = $state.raw<Course[]>([]);
   let selectedId = $state<string | null>(null);
   let lastSelected = $state.raw<Course | null>(null);
-  let cardView = $state<'library' | 'course' | 'review' | null>(null);
+  let toolView = $state<'library' | 'course' | 'review' | 'aiSettings' | null>(null);
   let loading = $state(true);
   let loadFailed = $state(false);
+  let recoveredDraft = $state.raw<NoteDraft | null>(null);
+  let recoveringDraft = $state(false);
+  let recoveryFailed = $state(false);
   let nameDraft = $state('');
   let renameBase = $state.raw<Course | null>(null);
   const renaming = $derived(renameBase !== null);
@@ -39,7 +47,6 @@
   );
   let deletion = $state.raw<Deletion | null>(null);
   let deletionDialog: HTMLDialogElement;
-  let courseListRequest = 0;
   const deletedCourses = new SvelteSet<string>();
   const courseById = $derived(new Map(savedCourses.map((course) => [course.id, course])));
   const selected = $derived(selectedId === null ? null : courseById.get(selectedId) ?? lastSelected);
@@ -55,12 +62,46 @@
     return courseById.get(id)?.name ?? `無法讀取課名 · ${id.slice(0, 8)}`;
   }
 
+  async function openRecoveredDraft() {
+    if (!noteDrafts || recoveringDraft) return;
+    recoveringDraft = true;
+    recoveryFailed = false;
+    try {
+      recoveredDraft = await noteDrafts.read();
+    } catch {
+      recoveryFailed = true;
+    } finally {
+      recoveringDraft = false;
+    }
+  }
+
   async function readCourses() {
-    const request = ++courseListRequest;
+    const seenBeforeRead = courseById;
     const latest = await courses.list();
-    if (request !== courseListRequest) return;
-    savedCourses = latest.filter(({ id }) => !deletedCourses.has(id));
+    const returnedIds = new Set(latest.map(({ id }) => id));
+    // An omitted course is known to be gone only if it already existed when this read began.
+    // Its ID cannot be reused, so a late response must not bring it back.
+    for (const id of seenBeforeRead.keys()) {
+      if (!returnedIds.has(id)) deletedCourses.add(id);
+    }
+    savedCourses = [
+      ...savedCourses.filter(({ id }) => !returnedIds.has(id) && !deletedCourses.has(id)),
+      ...latest.filter(({ id }) => !deletedCourses.has(id)).map((course) => {
+        const current = courseById.get(course.id);
+        return current && current.version >= course.version ? current : course;
+      }),
+    ];
     if (selectedId !== null) lastSelected = courseById.get(selectedId) ?? lastSelected;
+  }
+
+  function applyCourseWrite(saved: Course) {
+    if (deletedCourses.has(saved.id)) return;
+    const current = courseById.get(saved.id);
+    if (current && current.version >= saved.version) return;
+    savedCourses = current
+      ? savedCourses.map((course) => course.id === saved.id ? saved : course)
+      : [saved, ...savedCourses];
+    if (selectedId === saved.id) lastSelected = saved;
   }
 
   async function refreshCourses() {
@@ -84,7 +125,7 @@
   function showOverview() {
     selectedId = null;
     lastSelected = null;
-    cardView = null;
+    toolView = null;
     editName(null);
   }
 
@@ -101,10 +142,7 @@
   async function changeCourseStatus(base: Pick<Course, 'id' | 'version'>, status: CourseStatus) {
     saving = true;
     try {
-      const saved = await courses.changeStatus(base, status);
-      ++courseListRequest;
-      savedCourses = savedCourses.map((course) => course.id === saved.id ? saved : course);
-      if (selectedId === saved.id) lastSelected = saved;
+      applyCourseWrite(await courses.changeStatus(base, status));
     } finally {
       saving = false;
     }
@@ -137,7 +175,6 @@
   }
 
   function forgetDeletedCourse(id: string) {
-    ++courseListRequest;
     deletedCourses.add(id);
     savedCourses = savedCourses.filter((course) => course.id !== id);
   }
@@ -198,12 +235,7 @@
     saveError = '';
     try {
       const saved = base ? await courses.rename(base, name) : await courses.create(name);
-      if (deletedCourses.has(saved.id)) return;
-      ++courseListRequest;
-      savedCourses = base
-        ? savedCourses.map((course) => course.id === saved.id ? saved : course)
-        : [saved, ...savedCourses.filter(({ id }) => id !== saved.id)];
-      if (selectedId === saved.id) lastSelected = saved;
+      applyCourseWrite(saved);
       editName(null);
     } catch (error) {
       saveError = error instanceof CourseChangedError
@@ -232,8 +264,8 @@
 
 {#snippet globalActions(disabled: boolean)}
   {#if cards}
-    <button type="button" class="secondary-button" onclick={() => cardView = 'library'} {disabled}>卡庫</button>
-    <button type="button" class="secondary-button" onclick={() => cardView = 'review'} {disabled}>今日複習</button>
+    <button type="button" class="secondary-button" onclick={() => toolView = 'library'} {disabled}>卡庫</button>
+    <button type="button" class="secondary-button" onclick={() => toolView = 'review'} {disabled}>今日複習</button>
   {/if}
 {/snippet}
 
@@ -283,12 +315,12 @@
 {#if selected}
   {#key selected.id}
     <CourseNotes course={selected} {courseUnavailable} {notes} {cards} {aiSettings} {courseName} {findCourse} refreshCourseNames={readCourses}
-      visible={cardView === null} onoverview={showOverview} ongraduate={(base) => changeCourseStatus(base, 'graduated')}
+      visible={toolView === null} onoverview={showOverview} ongraduate={(base) => changeCourseStatus(base, 'graduated')}
       busy={saving || loading || renaming}>
       {#snippet actions(opening: boolean)}
         {@render globalActions(opening || saving || loading || renaming)}
         {#if cards && !courseUnavailable}
-          <button type="button" class="secondary-button" onclick={() => cardView = 'course'} disabled={opening || saving || loading || renaming}>課程卡片</button>
+          <button type="button" class="secondary-button" onclick={() => toolView = 'course'} disabled={opening || saving || loading || renaming}>課程卡片</button>
         {/if}
         {#if selected && !renaming && !courseUnavailable}
           {@const course = selected}
@@ -319,11 +351,24 @@
   {/key}
 {/if}
 
-{#if cards && (cardView === 'library' || cardView === 'course')}
+{#if recoveredDraft}
+  <NoteEditor initial={recoveredDraft} courseLabel={courseName(recoveredDraft.courseId)} {notes}
+    currentCourse={findCourse(recoveredDraft.courseId) ?? (loading || loadFailed ? undefined : null)}
+    onrestore={() => noteDrafts?.clear()} onclose={() => recoveredDraft = null} />
+{:else if aiSettings && toolView === 'aiSettings'}
+  <button type="button" class="back-link" onclick={() => toolView = null}>← 返回課程總覽</button>
+  <header class="section-header">
+    <div>
+      <p class="eyebrow">知識學習</p>
+      <h1>AI 連線設定</h1>
+    </div>
+  </header>
+  <AiConnectionSettings repository={aiSettings} />
+{:else if cards && (toolView === 'library' || toolView === 'course')}
   <CardLibrary {notes} {cards} {aiSettings} {courseName} {backLabel} refreshCourseNames={readCourses}
-    courseId={cardView === 'course' ? selected?.id : undefined} onclose={() => cardView = null} />
-{:else if cards && cardView === 'review'}
-  <TodayReview {cards} {backLabel} onclose={() => cardView = null} />
+    courseId={toolView === 'course' ? selected?.id : undefined} onclose={() => toolView = null} />
+{:else if cards && toolView === 'review'}
+  <TodayReview {cards} {backLabel} {realtimeSync} onclose={() => toolView = null} />
 {:else if !selected}
   <button type="button" class="back-link" onclick={onhome} disabled={saving}>← 返回首頁</button>
   <header class="section-header">
@@ -331,8 +376,18 @@
       <p class="eyebrow">知識學習</p>
       <h1>課程總覽</h1>
     </div>
-    <div class="section-actions">{@render globalActions(loading || loadFailed || saving)}</div>
+    <div class="section-actions">
+      {@render globalActions(loading || loadFailed || saving)}
+      {#if aiSettings}
+        <button type="button" class="secondary-button" onclick={() => toolView = 'aiSettings'} disabled={saving}>AI 連線設定</button>
+      {/if}
+    </div>
   </header>
+
+  {#if noteDrafts?.available}
+    <button type="button" class="secondary-button" onclick={openRecoveredDraft} disabled={recoveringDraft}>取回未儲存草稿</button>
+    {#if recoveryFailed}<p role="alert">無法取回此分頁的未儲存草稿。</p>{/if}
+  {/if}
 
   {#if loading}
     <p role="status">讀取課程中…</p>

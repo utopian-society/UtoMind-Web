@@ -41,7 +41,7 @@
   const heading = $derived(rewrite ? 'AI 建議改寫' : '產生候選卡片');
   let reply = $state('');
   let candidates = $state.raw<Candidate[]>([]);
-  let replacement = $state.raw<CardDraft | null>(null);
+  let replacement = $state.raw<Candidate | null>(null);
   let sourceStale = $state(false);
   let courseStale = $state(false);
   const sourceCourseChanged = $derived(!!source && 'noteId' in target
@@ -128,7 +128,8 @@
     const drafts = await evaluateCardReply(notes, current, text);
     if (lifetime.signal.aborted || cannotUseSource) return;
     if (rewrite) {
-      replacement = drafts[0] ?? null;
+      const draft = drafts[0];
+      replacement = draft ? { ...draft, id: crypto.randomUUID() } : null;
       if (!replacement) notice = '回覆未提出改寫建議。';
       return;
     }
@@ -302,15 +303,17 @@
       <article aria-label="改寫建議">
         <h3>改寫建議</h3>
         <CardSourceEditor options={sourceOptions} sources={replacement.sources} disabled={busy || cannotUseSource} onedit={editReplacementSources} />
-        <SavedCardEditor
-          initial={replacement}
-          saving={busy}
-          onsave={adopt}
-          oncancel={rewrite.oncancel}
-          submitLabel="採用改寫"
-          cancelLabel="放棄改寫"
-          submitDisabled={cannotUseSource || replacement.sources.length === 0}
-        />
+        {#key replacement.id}
+          <SavedCardEditor
+            initial={replacement}
+            saving={busy}
+            onsave={adopt}
+            oncancel={rewrite.oncancel}
+            submitLabel="採用改寫"
+            cancelLabel="放棄改寫"
+            submitDisabled={cannotUseSource || replacement.sources.length === 0}
+          />
+        {/key}
       </article>
     {:else}
       <button type="button" class="secondary-button" onclick={rewrite.oncancel}>放棄改寫</button>

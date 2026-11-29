@@ -1,10 +1,11 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, setContext } from 'svelte';
   import App from './App.svelte';
   import { createAiSettingsRepository } from './lib/ai-settings';
   import { createCardRepository } from './lib/cards';
-  import type { ContentKeys } from './lib/content-crypto';
+  import { decryptJson, encryptJson, type ContentKeys, type EncryptedEnvelope } from './lib/content-crypto';
   import { createCourseRepository } from './lib/courses';
+  import { noteDraftCapture, type NoteDraft, type NoteDraftRecovery, type RegisterNoteDraft } from './lib/note-draft';
   import { createNoteRepository } from './lib/notes';
   import { createDataKeyEnvelope, createOwnerKdfParameters, DataKeyUnlockError, deriveOwnerKeys, unlockDataKey } from './lib/owner-key';
   import {
@@ -18,8 +19,16 @@
   let session = $state.raw<OwnerSessionStatus>();
   let workspace = $state.raw<ReturnType<typeof workspaceFor>>();
   let browserTrusted = $state(false);
-  let busy = $state(false);
+  let busy = $state(true);
   let error = $state('');
+  const draftScope = 'locked-cornell-draft';
+  let sealedDraft = $state.raw<Promise<EncryptedEnvelope | null>>();
+  let captureDraft: (() => NoteDraft | undefined) | undefined;
+
+  setContext<RegisterNoteDraft>(noteDraftCapture, (readDraft) => {
+    captureDraft = readDraft;
+    return () => { if (captureDraft === readDraft) captureDraft = undefined; };
+  });
 
   function forgetSession(current: SignedInOwner) {
     if (session !== current) return;
@@ -30,18 +39,43 @@
   }
 
   function workspaceFor(current: SignedInOwner, keys: ContentKeys) {
+    function lock() {
+      if (session !== current || !workspace) return;
+      const draft = captureDraft?.();
+      // Seal the current editor snapshot before unmounting it. Only the ciphertext
+      // stays in this tab, and the next unlock must supply its data key again.
+      if (draft) sealedDraft = encryptJson(keys.dataKey, draftScope, draft).catch(() => null);
+      forgetSession(current);
+    }
+
     const request: WorkspaceRequest = async (path, init) => {
+      if (session !== current || !workspace) throw new Error('Workspace is locked');
       const response = await fetch(path, init);
-      if (response.status === 401) forgetSession(current);
+      if (response.status === 401) lock();
       return response;
     };
-    const connectWorkspace: ConnectWorkspace = (receive) => watchWorkspace(receive, () => forgetSession(current));
+    const connectWorkspace: ConnectWorkspace = (receive) => watchWorkspace(receive, lock);
+    const noteDrafts: NoteDraftRecovery = {
+      get available() { return sealedDraft !== undefined; },
+      async read() {
+        const envelope = await sealedDraft;
+        if (!envelope || session !== current || !workspace) throw new Error('Draft is unavailable');
+        // Only this tab creates envelopes in this scope, from a typed editor snapshot.
+        const draft = await decryptJson(keys.dataKey, draftScope, envelope) as NoteDraft;
+        if (session !== current || !workspace) throw new Error('Workspace is locked');
+        return draft;
+      },
+      clear() {
+        if (session === current) sealedDraft = undefined;
+      },
+    };
     return {
       notes: createNoteRepository(keys, request),
       cards: createCardRepository(keys.dataKey, request),
       courses: createCourseRepository(keys.dataKey, request),
       aiSettings: createAiSettingsRepository(keys.dataKey, request),
       connectWorkspace,
+      noteDrafts,
     };
   }
 
@@ -155,6 +189,7 @@
     busy = true;
     error = '';
     workspace = undefined;
+    sealedDraft = undefined;
     browserTrusted = false;
     try {
       await forgetTrustedBrowser().catch(() => {});
@@ -184,6 +219,8 @@
 
 {#snippet lockedContent()}
   <div class="owner-panel">
+    <h1>擁有者驗證</h1>
+    {#if sealedDraft}<p>登入已失效。請在此分頁重新解鎖，再從課程總覽取回未儲存草稿。</p>{/if}
     {#if session}
       {@const initializing = session.state === 'uninitialized'}
       {#if initializing}

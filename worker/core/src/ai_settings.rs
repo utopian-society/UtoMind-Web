@@ -12,11 +12,13 @@ const MAX_SETTINGS_BYTES: usize = 16 * 1024;
 pub(crate) const DISCLOSURE_SCOPE: u16 = 1;
 
 #[derive(Deserialize)]
-struct StoredSettings {
-    version: u64,
-    envelope: String,
+struct SettingsState {
+    version: Option<u64>,
+    envelope: Option<String>,
     consent_destination: Option<String>,
     consent_scope: Option<u16>,
+    draft_destination: Option<String>,
+    draft_scope: Option<u16>,
 }
 
 #[derive(Deserialize)]
@@ -51,6 +53,7 @@ struct DraftConsent {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Withdrawal {
     base_version: u64,
+    draft: Option<Consent>,
 }
 
 pub(crate) fn matches(path: &str) -> bool {
@@ -67,32 +70,36 @@ pub(crate) async fn route(
         (PATH, Method::Get) => load(&request, env).await,
         (PATH, Method::Put) => version_response(save(&mut request, env).await?, on_commit),
         (CONSENT_PATH, Method::Post) => approve_draft(&mut request, env).await,
-        (CONSENT_PATH, Method::Delete) => {
-            version_response(withdraw(&mut request, env).await?, on_commit)
-        }
+        (CONSENT_PATH, Method::Delete) => withdraw(&mut request, env, on_commit).await,
         (PATH, _) => Err(Problem::MethodNotAllowed("GET, PUT")),
         _ => Err(Problem::MethodNotAllowed("POST, DELETE")),
     }
 }
 
 async fn load(request: &Request, env: &Env) -> ApiResult<Response> {
-    let stored: Option<StoredSettings> = env
+    let stored: SettingsState = env
         .d1("DB")?
         .prepare(
-            "SELECT version, envelope, consent_destination, consent_scope
-             FROM ai_settings WHERE singleton = 1",
+            "SELECT saved.version, saved.envelope, saved.consent_destination, saved.consent_scope,
+                    draft.destination AS draft_destination, draft.scope AS draft_scope
+             FROM (SELECT 1 AS singleton) AS owner
+             LEFT JOIN ai_settings AS saved ON saved.singleton = owner.singleton
+             LEFT JOIN ai_relay_draft AS draft ON draft.singleton = owner.singleton
+                    AND draft.base_version = COALESCE(saved.version, 0)",
         )
         .first(None)
-        .await?;
-    let body = match stored {
-        Some(stored) => {
+        .await?
+        .ok_or(Problem::Internal)?;
+    let body = match stored.version {
+        Some(version) => {
             let envelope: Envelope =
-                serde_json::from_str(&stored.envelope).map_err(|_| Problem::Internal)?;
+                serde_json::from_str(stored.envelope.as_deref().ok_or(Problem::Internal)?)
+                    .map_err(|_| Problem::Internal)?;
             let consent = stored
                 .consent_destination
                 .zip(stored.consent_scope)
                 .map(|(destination, scope)| json!({ "destination": destination, "scope": scope }));
-            json!({ "version": stored.version, "envelope": envelope, "consent": consent })
+            json!({ "version": version, "envelope": envelope, "consent": consent })
         }
         None => json!(null),
     };
@@ -101,6 +108,11 @@ async fn load(request: &Request, env: &Env) -> ApiResult<Response> {
         response
             .headers_mut()
             .set("X-UtoMind-AI-Relay", "enabled")?;
+    }
+    if let Some((destination, scope)) = stored.draft_destination.zip(stored.draft_scope) {
+        response
+            .headers_mut()
+            .set("X-UtoMind-AI-Draft", &format!("{scope}:{destination}"))?;
     }
     Ok(response)
 }
@@ -175,12 +187,22 @@ async fn approve_draft(request: &mut Request, env: &Env) -> ApiResult<Response> 
     Ok(Response::empty()?.with_status(204))
 }
 
-async fn withdraw(request: &mut Request, env: &Env) -> ApiResult<Option<u64>> {
+async fn withdraw(
+    request: &mut Request,
+    env: &Env,
+    on_commit: impl FnOnce(WorkspaceChange),
+) -> ApiResult<Response> {
     let write: Withdrawal = read_json(request, 512, Failure::InvalidRequest.into()).await?;
-    if write.base_version == 0 || write.base_version >= MAX_SAFE_JS_INTEGER {
+    if write.base_version >= MAX_SAFE_JS_INTEGER {
         return Err(Failure::InvalidRequest.into());
     }
-    Ok(env
+    if let Some(draft) = write.draft {
+        return withdraw_draft(env, write.base_version, draft).await;
+    }
+    if write.base_version == 0 {
+        return Err(Failure::InvalidRequest.into());
+    }
+    let version = env
         .d1("DB")?
         .prepare(
             "UPDATE ai_settings SET version = version + 1, consent_destination = NULL, consent_scope = NULL
@@ -188,7 +210,35 @@ async fn withdraw(request: &mut Request, env: &Env) -> ApiResult<Option<u64>> {
         )
         .bind(&[(write.base_version as f64).into()])?
         .first::<u64>(Some("version"))
-        .await?)
+        .await?;
+    version_response(version, on_commit)
+}
+
+async fn withdraw_draft(env: &Env, base_version: u64, draft: Consent) -> ApiResult<Response> {
+    if !is_commitment(&draft.destination) || draft.scope == 0 {
+        return Err(Failure::InvalidRequest.into());
+    }
+    // A new grant can replace this draft at the same base version, or a save can promote it.
+    // Compare the exact grant and the current settings version in the deletion itself.
+    let withdrawn = env
+        .d1("DB")?
+        .prepare(
+            "DELETE FROM ai_relay_draft
+             WHERE singleton = 1 AND base_version = ?1 AND destination = ?2 AND scope = ?3
+               AND ?1 = COALESCE((SELECT version FROM ai_settings WHERE singleton = 1), 0)
+             RETURNING singleton",
+        )
+        .bind(&[
+            (base_version as f64).into(),
+            draft.destination.into(),
+            draft.scope.into(),
+        ])?
+        .first::<u8>(Some("singleton"))
+        .await?;
+    if withdrawn.is_none() {
+        return Err(Failure::SettingsChanged.into());
+    }
+    Ok(Response::empty()?.with_status(204))
 }
 
 fn version_response(

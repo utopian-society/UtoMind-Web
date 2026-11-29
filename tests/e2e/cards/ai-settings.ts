@@ -10,6 +10,78 @@ import {
 } from './support';
 
 export function registerAiSettings() {
+  test('沒有可用來源時仍可在課程總覽撤回 AI 草稿同意，舊授權不能再列模型或儲存', async ({ page }) => {
+    const service = await startAiService(() => '未儲存設定不應送出產卡請求');
+    const owner = { Authorization: `Bearer ${fixture.token}` };
+    const consentPath = '/api/ai-settings/consent';
+    try {
+      await page.goto('/');
+      await page.getByRole('button', { name: /知識學習/ }).click();
+      const settings = page.getByRole('button', { name: 'AI 連線設定', exact: true });
+      await settings.click();
+      await page.getByRole('textbox', { name: '服務網址' }).fill(service.url);
+      const approved = page.waitForResponse((response) => response.url().endsWith(consentPath)
+        && response.request().method() === 'POST');
+      await page.getByRole('button', { name: '同意 AI 轉發' }).click();
+      const reply = await approved;
+      expect(reply.status()).toBe(204);
+      const { baseVersion, consent } = reply.request().postDataJSON();
+      const grant = { ...owner, 'X-UtoMind-AI-Grant': `draft:${baseVersion}:${consent.destination}` };
+      expect((await page.request.head('/api/ai-relay/models', { headers: grant })).status()).toBe(204);
+
+      const back = page.getByRole('button', { name: /返回課程總覽/ });
+      await back.click();
+      await settings.click();
+      const withdraw = page.getByRole('button', { name: '撤回草稿的 AI 轉發同意' });
+      await expect(withdraw).toBeEnabled();
+      const newerConsent = { ...consent, destination: 'a1'.repeat(32) };
+      expect((await page.request.post(consentPath, { headers: owner, data: { baseVersion, consent: newerConsent } })).status()).toBe(204);
+      const attempt = () => page.waitForResponse((response) => response.url().endsWith(consentPath)
+        && response.request().method() === 'DELETE');
+      const stale = attempt();
+      await withdraw.click();
+      expect((await stale).status()).toBe(409);
+      const newestGrant = { ...owner, 'X-UtoMind-AI-Grant': `draft:${baseVersion}:${newerConsent.destination}` };
+      expect((await page.request.head('/api/ai-relay/models', { headers: newestGrant })).status()).toBe(204);
+
+      await page.getByRole('button', { name: '重新讀取設定' }).click();
+      const withdrawn = attempt();
+      await withdraw.click();
+      expect((await withdrawn).status()).toBe(204);
+      await expect(withdraw).toHaveCount(0);
+      expect((await page.request.head('/api/ai-relay/models', { headers: newestGrant })).status()).toBe(403);
+      const envelope = { format: 1, nonce: randomBytes(12).toString('base64url'), ciphertext: randomBytes(32).toString('base64url') };
+      expect((await page.request.put('/api/ai-settings', { headers: owner, data: { baseVersion, envelope, consent: newerConsent } })).status()).toBe(409);
+      expect(await (await page.request.get('/api/ai-settings', { headers: owner })).json()).toBeNull();
+      expect(service.received).toEqual([]);
+    } finally {
+      await service.close();
+    }
+  });
+
+  test('仍無可用來源時也能從課程總覽撤回已儲存的同意並保留設定', async ({ page }) => {
+    const service = await startAiService(() => '設定頁不能要求產卡');
+    try {
+      await page.goto('/');
+      await page.getByRole('button', { name: /知識學習/ }).click();
+      const settings = page.getByRole('button', { name: 'AI 連線設定', exact: true });
+      const withdraw = page.getByRole('button', { name: '撤回 AI 轉發同意', exact: true });
+      await settings.click();
+      const saved = await configureAi(page, service.url, '撤回 AI 轉發同意');
+      expect(await saved.json()).toEqual({ version: 1 });
+      await page.getByRole('button', { name: /返回課程總覽/ }).click();
+      await settings.click();
+      await withdraw.click();
+      await expect(withdraw).toHaveCount(0);
+      await expect(page.getByRole('textbox', { name: '服務網址' })).toHaveValue(service.url);
+      await expect(page.getByRole('combobox', { name: '模型' })).toHaveValue(mockModel);
+      await expect(page.getByRole('button', { name: '列出模型' })).toBeDisabled();
+      expect(service.received.map(({ method }) => method)).toEqual(['GET']);
+    } finally {
+      await service.close();
+    }
+  });
+
   test('AI 設定以密文寫入 D1，另一個已解鎖裝置可解密讀回', async ({ page, browser, baseURL }) => {
     const appOrigin = new URL(baseURL!).origin;
     const service = await startAiService(() => '不應自動送出產卡請求');
@@ -200,6 +272,12 @@ export function registerAiSettings() {
         await expect(send).toBeEnabled();
         await send.click();
         await expect(device.getByRole('alert')).toContainText('AI 轉發同意或設定已變更');
+        await device.getByText('查看轉發診斷', { exact: true }).click();
+        const diagnostic = device.getByRole('group', { name: 'AI 轉發診斷' });
+        await expect(diagnostic).toContainText('POST /chat/completions');
+        await expect(diagnostic).toContainText('HTTP 403');
+        await expect(diagnostic).toContainText('服務回傳錯誤狀態');
+        await expect(diagnostic.locator('time')).toHaveText(/^\d{4}-\d{2}-\d{2}T.*Z$/);
         expect(staleRequests.map((request) => [request.method(), request.postData()])).toEqual([['HEAD', null]]);
 
         const headers = { Authorization: `Bearer ${fixture.token}` };
