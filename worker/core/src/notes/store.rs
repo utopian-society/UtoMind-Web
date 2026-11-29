@@ -6,9 +6,11 @@ use worker::{D1Database, D1Result, Error, Result};
 pub(super) struct NoteStore(D1Database);
 
 #[derive(Deserialize, Serialize)]
+#[serde(rename_all(serialize = "camelCase"))]
 pub(super) struct NoteVersion {
     pub id: String,
     pub version: u64,
+    pub course_id: String,
 }
 
 #[derive(Serialize)]
@@ -20,8 +22,8 @@ pub(super) struct StoredNote {
 
 #[derive(Deserialize)]
 struct StoredRow {
-    id: String,
-    version: u64,
+    #[serde(flatten)]
+    metadata: NoteVersion,
     envelope: String,
 }
 
@@ -54,10 +56,7 @@ impl StoredRow {
         let envelope = serde_json::from_str(&self.envelope)
             .map_err(|_| Error::RustError("Invalid stored envelope".into()))?;
         Ok(StoredNote {
-            metadata: NoteVersion {
-                id: self.id,
-                version: self.version,
-            },
+            metadata: self.metadata,
             envelope,
         })
     }
@@ -78,21 +77,26 @@ impl NoteStore {
 
     pub async fn list(&self) -> Result<Vec<NoteVersion>> {
         self.0
-            .prepare("SELECT id, version FROM notes ORDER BY rowid DESC")
+            .prepare("SELECT id, version, course_id FROM notes WHERE course_id IS NOT NULL ORDER BY rowid DESC")
             .all()
             .await?
             .results()
     }
 
-    pub async fn snapshot(&self) -> Result<NotebookSnapshot> {
+    pub async fn snapshot(&self, course_id: Option<&str>) -> Result<NotebookSnapshot> {
+        let notes = if let Some(course_id) = course_id {
+            self.0.prepare("SELECT id, version, course_id, envelope FROM notes WHERE course_id = ?1 ORDER BY rowid DESC")
+                .bind(&[course_id.into()])?
+        } else {
+            self.0.prepare("SELECT id, version, course_id, envelope FROM notes WHERE course_id IS NOT NULL ORDER BY rowid DESC")
+        };
         // D1 runs the batch in one transaction, including when there are no notes.
         let results = self
             .0
             .batch(vec![
                 self.0
                     .prepare("SELECT generation FROM notebook_clock WHERE singleton = 1"),
-                self.0
-                    .prepare("SELECT id, version, envelope FROM notes ORDER BY rowid DESC"),
+                notes,
             ])
             .await?;
         let [clock, notes] = results.as_slice() else {
@@ -114,8 +118,8 @@ impl NoteStore {
         let row: Option<SnapshotRow> = self
             .0
             .prepare(
-                "SELECT id, version, envelope, generation AS notebook_generation
-                 FROM notes CROSS JOIN notebook_clock WHERE id = ?1 AND singleton = 1",
+                "SELECT id, version, course_id, envelope, generation AS notebook_generation
+                 FROM notes CROSS JOIN notebook_clock WHERE id = ?1 AND singleton = 1 AND course_id IS NOT NULL",
             )
             .bind(&[id.into()])?
             .first(None)
@@ -130,23 +134,32 @@ impl NoteStore {
         .transpose()
     }
 
-    pub async fn search(&self, positions: &[u16]) -> Result<Vec<StoredNote>> {
+    pub async fn search(
+        &self,
+        positions: &[u16],
+        course_id: Option<&str>,
+    ) -> Result<Vec<StoredNote>> {
         let positions = serde_json::to_string(positions)
             .map_err(|_| Error::RustError("Could not serialize query positions".into()))?;
+        let (scope, parameters) = if let Some(course_id) = course_id {
+            ("course_id = ?2", vec![positions.into(), course_id.into()])
+        } else {
+            ("course_id IS NOT NULL", vec![positions.into()])
+        };
         // Return an indexed row only if every requested bit is set. Unindexed legacy
         // rows are checked in the browser until the owner saves them with an index.
         let result = self
             .0
-            .prepare(
-                "SELECT id, version, envelope FROM notes
-                 WHERE search_index IS NULL OR NOT EXISTS (
+            .prepare(format!(
+                "SELECT id, version, course_id, envelope FROM notes
+                 WHERE {scope} AND (search_index IS NULL OR NOT EXISTS (
                      SELECT 1 FROM json_each(?1) AS position
                      WHERE ((instr('0123456789abcdef', substr(search_index, 1 + position.value / 4, 1)) - 1)
                             & (1 << (position.value % 4))) = 0
-                 )
+                  ))
                  ORDER BY rowid DESC",
-            )
-            .bind(&[positions.into()])?
+            ))
+            .bind(&parameters)?
             .all()
             .await?;
         read_notes(&result)
@@ -155,6 +168,7 @@ impl NoteStore {
     pub async fn save(
         &self,
         id: &str,
+        course_id: &str,
         envelope: &Envelope,
         search_index: Option<&str>,
     ) -> Result<Option<NoteVersion>> {
@@ -163,16 +177,19 @@ impl NoteStore {
 
         self.0
             .prepare(
-                "INSERT INTO notes (id, version, envelope, search_index)
-                 SELECT ?1, 1, ?2, ?3 WHERE NOT EXISTS (SELECT 1 FROM deleted_note_ids WHERE id = ?1)
+                "INSERT INTO notes (id, version, envelope, search_index, course_id)
+                 SELECT ?1, 1, ?2, ?3, id FROM courses WHERE id = ?4 AND status = 'active'
+                   AND NOT EXISTS (SELECT 1 FROM deleted_note_ids WHERE id = ?1)
                  ON CONFLICT(id) DO UPDATE SET version = notes.version + 1,
                      envelope = excluded.envelope, search_index = excluded.search_index
-                 RETURNING id, version",
+                 WHERE notes.course_id = excluded.course_id
+                 RETURNING id, version, course_id",
             )
             .bind(&[
                 id.into(),
                 envelope.into(),
                 search_index.map_or(JsValue::NULL, Into::into),
+                course_id.into(),
             ])?
             .first(None)
             .await
@@ -181,7 +198,7 @@ impl NoteStore {
     pub async fn remove(&self, id: &str, base_version: u64) -> Result<bool> {
         let removed: Option<String> = self
             .0
-            .prepare("DELETE FROM notes WHERE id = ?1 AND version = ?2 RETURNING id")
+            .prepare("DELETE FROM notes WHERE id = ?1 AND version = ?2 AND course_id IS NOT NULL RETURNING id")
             .bind(&[id.into(), (base_version as f64).into()])?
             .first(Some("id"))
             .await?;

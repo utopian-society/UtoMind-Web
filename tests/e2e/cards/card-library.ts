@@ -1,6 +1,7 @@
 import { createCipheriv, randomBytes } from 'node:crypto';
 import { expect, test } from '@playwright/test';
 import { fixtureD1 } from '../../harness/d1';
+import { enterTestCourse } from '../course-support';
 import {
   acceptCards, cardReply, completeNewVersion, decryptFixtureCard, deleteOpenNote, evaluateReply,
   fixtureKey, fixtureTime, openSavedNote, ownerAt, promptRequestId, secondDevice, startCardGeneration,
@@ -8,6 +9,45 @@ import {
 } from './support';
 
 export function registerCardLibrary() {
+  test('卡片歸入來源筆記的課程，刪除來源後仍能在原課程及全域卡庫讀取', async ({ page }) => {
+    const firstCourse = '數學';
+    const secondCourse = '統計';
+    const now = Date.UTC(2000, 0, 2, 12);
+    const headers = ownerAt(now);
+    await page.context().setExtraHTTPHeaders(fixtureTime(now));
+
+    const first = await startCardGeneration(page, firstCourse);
+    const [firstId] = await acceptCards(page, first.requestId, [{ front: '數學卡片內容', sources: [first.rowId] }]);
+    const { courseId } = await (await page.request.get(`/api/notes/${first.noteId}`, { headers })).json();
+    const rated = await page.request.post(`/api/cards/${firstId}/review`, {
+      headers, data: { contentVersion: 1, scheduleVersion: 0, rating: 'good' },
+    });
+    expect(rated.status()).toBe(200);
+    const schedule = await rated.json();
+    await deleteOpenNote(page);
+    await expect(page.getByRole('heading', { name: firstCourse, exact: true })).toBeVisible();
+
+    const second = await startCardGeneration(page, secondCourse);
+    const [secondId] = await acceptCards(page, second.requestId, [{ front: '統計卡片內容', sources: [second.rowId] }]);
+    await page.getByRole('button', { name: /返回筆記列表/ }).click();
+    await page.getByRole('button', { name: '課程卡片', exact: true }).click();
+    const card = (id: string) => page.getByRole('article', { name: `卡片 ${id.slice(0, 8)}` });
+    await expect(card(secondId)).toContainText('統計卡片內容');
+    await expect(card(firstId)).toHaveCount(0);
+
+    await enterTestCourse(page, firstCourse);
+    await page.getByRole('button', { name: '課程卡片', exact: true }).click();
+    await expect(card(firstId)).toContainText('來源筆記已刪除');
+    await expect(card(secondId)).toHaveCount(0);
+    await page.getByRole('button', { name: /返回筆記列表/ }).click();
+    await page.getByRole('button', { name: '卡庫', exact: true }).click();
+    await expect(card(firstId)).toContainText(`課程：${firstCourse}`);
+    await expect(card(secondId)).toContainText(`課程：${secondCourse}`);
+
+    const saved = await page.request.get(`/api/cards?courseId=${courseId}`, { headers });
+    expect((await saved.json()).cards).toEqual([expect.objectContaining({ ...schedule, courseId, contentVersion: 1 })]);
+  });
+
   test('未完成筆記只提醒引用已改動筆記列的卡，小結及多處引用也獨立比較', async ({ page }) => {
     await startNote(page);
     const first = page.getByRole('group', { name: '筆記列 1' });
@@ -149,7 +189,7 @@ export function registerCardLibrary() {
     await keep.click();
     const response = await kept;
     expect(response.ok()).toBe(true);
-    expect(await response.json()).toEqual({ ...schedule, contentVersion: 2 });
+    expect(await response.json()).toMatchObject({ ...schedule, contentVersion: 2 });
     await expect(reminder).toHaveCount(0);
     await expect(card).toContainText(front);
 
@@ -194,10 +234,11 @@ export function registerCardLibrary() {
     const creation = await accepted;
     expect(creation.status()).toBe(201);
     const { id } = await creation.json();
-    const creationBytes = Buffer.byteLength(creation.request().postData()!);
+    const { courseId, ...acceptance } = creation.request().postDataJSON();
+    const creationBytes = Buffer.byteLength(JSON.stringify(acceptance));
     expect(creationBytes).toBeGreaterThan(262_130);
     expect(creationBytes).toBeLessThanOrEqual(262_144);
-    const originalEnvelope = creation.request().postDataJSON().envelope;
+    const originalEnvelope = acceptance.envelope;
     const original = await decryptFixtureCard(page, id, originalEnvelope);
     await expect(page.getByRole('article', { name: '候選卡片 1' })).toHaveCount(0);
     const rated = await page.request.post(`/api/cards/${id}/review`, {
@@ -220,7 +261,7 @@ export function registerCardLibrary() {
       const response = await kept;
       const editBytes = Buffer.byteLength(response.request().postData()!);
       expect(response.status(), `認收 ${creationBytes} 位元組，保留 ${editBytes} 位元組`).toBe(200);
-      expect(await response.json()).toEqual({ ...schedule, contentVersion: index + 2 });
+      expect(await response.json()).toEqual({ ...schedule, courseId, contentVersion: index + 2 });
       const { envelope } = response.request().postDataJSON();
       expect(envelope.ciphertext.length).toBeLessThanOrEqual(originalEnvelope.ciphertext.length);
       const updated = await decryptFixtureCard(page, id, envelope);
@@ -290,7 +331,7 @@ export function registerCardLibrary() {
 
     const reset = await page.request.patch(path, { headers, data: { baseVersion: 11, envelope, resetScheduleVersion: 0 } });
     expect(reset.status()).toBe(200);
-    expect(await reset.json()).toEqual({ id, contentVersion: 12, scheduleVersion: 1, lastReviewedAt: null, dueAt: now });
+    expect(await reset.json()).toMatchObject({ id, contentVersion: 12, scheduleVersion: 1, lastReviewedAt: null, dueAt: now });
 
     // All three version fields can use their maximum width without rejecting the legacy ciphertext as too large.
     const maxVersions = await page.request.patch(path, { headers, data: {
@@ -340,7 +381,7 @@ export function registerCardLibrary() {
     expect(firstRating.ok()).toBe(true);
     const firstSchedule = await firstRating.json();
     const saved = await submit();
-    expect(await saved.json()).toEqual({ ...firstSchedule, contentVersion: 2 });
+    expect(await saved.json()).toMatchObject({ ...firstSchedule, contentVersion: 2 });
     await expect(card.getByText('手動修過的答案', { exact: true })).toBeVisible();
     await expect(reminder).toHaveCount(0);
 
@@ -360,16 +401,16 @@ export function registerCardLibrary() {
     expect(conflictingReset.status()).toBe(409);
     await expect(answer).toHaveValue('重設後要複習的答案');
     const stored = await page.request.get('/api/cards', { headers: ownerAt(resetAt) });
-    expect((await stored.json()).cards).toContainEqual({
+    expect((await stored.json()).cards).toContainEqual(expect.objectContaining({
       ...latestSchedule, contentVersion: 2, envelope: saved.request().postDataJSON().envelope,
-    });
+    }));
 
     await card.getByRole('button', { name: '取消編輯' }).click();
     await page.getByRole('button', { name: '重新整理卡庫' }).click();
     await edit('重設後要複習的答案');
     await reset.check();
     const restarted = await submit();
-    expect(await restarted.json()).toEqual({
+    expect(await restarted.json()).toMatchObject({
       id, contentVersion: 3, scheduleVersion: 3, lastReviewedAt: null, dueAt: resetAt,
     });
     await expect(card.getByText('可首次複習')).toBeVisible();

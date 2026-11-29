@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { stripVTControlCharacters } from 'node:util';
 import { expect, test, type Request, type Response } from '@playwright/test';
 import fixture from '../harness/fixture.json' with { type: 'json' };
+import { enterTestCourse } from './course-support';
 
 test('公式、清單與表格可加密儲存、重開並再編輯，明文留在瀏覽器', async ({ page }) => {
   const requests: Request[] = [];
@@ -15,8 +16,7 @@ test('公式、清單與表格可加密儲存、重開並再編輯，明文留�
     }
   });
 
-  await page.goto('/');
-  await page.getByRole('button', { name: /知識學習/ }).click();
+  await enterTestCourse(page);
   await page.getByRole('button', { name: '建立 Cornell 筆記' }).click();
 
   const marker = randomUUID();
@@ -98,10 +98,11 @@ test('公式、清單與表格可加密儲存、重開並再編輯，明文留�
   await expect(saved).toHaveText(/^已儲存 · 版本 \d+$/);
 
   const write = writes.at(-1)!;
-  const { id, version } = await write.json();
+  const { id, version, courseId } = await write.json();
   expect(id).toBe(first.id);
   expect(version).toBeGreaterThan(first.version);
-  const { searchIndex, ...envelope } = write.request().postDataJSON();
+  const { searchIndex, courseId: writtenCourseId, ...envelope } = write.request().postDataJSON();
+  expect(writtenCourseId).toBe(courseId);
   expect(searchIndex).toMatch(/^[0-9a-f]{4096}$/);
   expect(Object.keys(envelope).sort()).toEqual(['ciphertext', 'format', 'nonce']);
   expect(envelope.format).toBe(1);
@@ -154,10 +155,10 @@ test('公式、清單與表格可加密儲存、重開並再編輯，明文留�
   expect(searchResponse.ok()).toBe(true);
   expect(searchResponse.headers()['cache-control']).toBe('no-store');
   const searchData = searchResponse.request().postDataJSON();
-  expect(searchData).toEqual({ positions: expect.any(Array) });
+  expect(searchData).toEqual({ courseId, positions: expect.any(Array) });
   expect(searchData.positions.length).toBeGreaterThan(0);
   expect(searchData.positions.every(Number.isInteger)).toBe(true);
-  expect((await searchResponse.json()).notes).toContainEqual({ id, version, envelope });
+  expect((await searchResponse.json()).notes).toContainEqual({ id, version, courseId, envelope });
   await expect(open).toBeVisible();
 
   // D1 and log inspection verify a required privacy property of the live local Worker.

@@ -16,6 +16,9 @@ test('正式入口未登入時鎖住筆記，測試憑證也不能讀寫', async
 
   const headers = { Authorization: `Bearer ${fixture.token}` };
   const path = `/api/notes/${randomUUID()}`;
+  expect((await request.get('/api/courses', { headers })).status()).toBe(401);
+  expect((await request.post('/api/courses/migrate', { headers, data: {} })).status()).toBe(401);
+  expect((await request.put(`/api/courses/${randomUUID()}`, { headers, data: {} })).status()).toBe(401);
   expect((await request.get('/api/notes', { headers })).status()).toBe(401);
   expect((await request.get('/api/notes/snapshot', { headers })).status()).toBe(401);
   expect((await request.get(path, { headers })).status()).toBe(401);

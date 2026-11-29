@@ -1,6 +1,7 @@
 import { createDecipheriv } from 'node:crypto';
 import { expect, type Browser, type Page, type Route } from '@playwright/test';
 import fixture from '../../harness/fixture.json' with { type: 'json' };
+import { enterTestCourse } from '../course-support';
 
 export function fixtureTime(now: number) {
   return { 'X-UtoMind-Fixture-Now': String(now) };
@@ -10,14 +11,13 @@ export function ownerAt(now: number) {
   return { Authorization: `Bearer ${fixture.token}`, ...fixtureTime(now) };
 }
 
-export async function startNote(page: Page) {
-  await page.goto('/');
-  await page.getByRole('button', { name: /知識學習/ }).click();
+export async function startNote(page: Page, courseName?: string) {
+  await enterTestCourse(page, courseName);
   await page.getByRole('button', { name: '建立 Cornell 筆記' }).click();
 }
 
-export async function startCardGeneration(page: Page) {
-  await startNote(page);
+export async function startCardGeneration(page: Page, courseName?: string) {
+  await startNote(page, courseName);
   await page.getByRole('textbox', { name: '提示題' }).fill('倍數怎麼算？');
   await page.getByRole('button', { name: '確認提示題' }).click();
   await page.getByRole('textbox', { name: '回想作答', exact: true }).fill('3 × 4 = 12');
@@ -79,8 +79,7 @@ export async function secondDevice(browser: Browser, page: Page) {
 }
 
 export async function openSavedNote(page: Page, id: string) {
-  await page.goto('/');
-  await page.getByRole('button', { name: /知識學習/ }).click();
+  await enterTestCourse(page);
   await page.getByRole('button', { name: `開啟 Cornell 筆記 ${id.slice(0, 8)}` }).click();
   await expect(page.getByText('已完成', { exact: true })).toBeVisible();
 }
