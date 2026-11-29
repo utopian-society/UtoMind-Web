@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="zh-Hant">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>OPAQUE 實驗</title>
+    <script src="/app.mjs" type="module"></script>
+  </head>
+  <body>
+    <main>
+      <h1>OPAQUE 實驗</h1>
+      <p>只使用合成測試資料。請勿輸入真實憑證或私人資料。</p>
+      <p><label>測試主密語 <input id="passphrase" type="password" autocomplete="off" maxlength="256"></label></p>
+      <p><label>測試明文（僅供首次註冊） <textarea id="note-plaintext" maxlength="512" autocomplete="off"></textarea></label></p>
+      <p>
+        <button id="register" type="button" disabled>註冊測試資料</button>
+        <button id="login" type="button" disabled>登入並解鎖</button>
+      </p>
+      <p id="status" role="status">載入中</p>
+      <pre id="unlocked-content" aria-label="解鎖後的測試資料"></pre>
+      <fieldset>
+        <legend>量測</legend>
+        <label><input id="pause" type="checkbox">暫停在送出登入確認前</label>
+        <button id="reject" type="button" disabled>量測無效登入確認</button>
+        <button id="send" type="button" disabled>送出登入確認</button>
+        <p>請求中繼資料（UTC、路徑、HTTP、樣本、isolate、首次請求、Ray ID）</p>
+        <pre id="requests" aria-label="請求中繼資料"></pre>
+      </fieldset>
+    </main>
+  </body>
+</html>
