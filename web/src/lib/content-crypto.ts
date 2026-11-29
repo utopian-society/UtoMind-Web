@@ -4,8 +4,24 @@ export type EncryptedEnvelope = Readonly<{
   ciphertext: string;
 }>;
 
+export type ContentKeys = Readonly<{ dataKey: CryptoKey; searchKey: CryptoKey }>;
+
 const encoder = new TextEncoder();
 const decoder = new TextDecoder('utf-8', { fatal: true });
+
+export async function importContentKeys(bytes: BufferSource): Promise<ContentKeys> {
+  const [dataKey, searchMaterial] = await Promise.all([
+    crypto.subtle.importKey('raw', bytes, 'AES-GCM', false, ['encrypt', 'decrypt']),
+    crypto.subtle.importKey('raw', bytes, 'HKDF', false, ['deriveKey']),
+  ]);
+  const searchKey = await crypto.subtle.deriveKey({
+    name: 'HKDF',
+    hash: 'SHA-256',
+    salt: new Uint8Array(0),
+    info: encoder.encode('UtoMind Cornell note Bloom v1'),
+  }, searchMaterial, { name: 'HMAC', hash: 'SHA-256', length: 256 }, false, ['sign']);
+  return { dataKey, searchKey };
+}
 
 function toBase64Url(bytes: Uint8Array): string {
   let binary = '';
