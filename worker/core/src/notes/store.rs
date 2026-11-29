@@ -1,4 +1,4 @@
-use super::Envelope;
+use crate::http::Envelope;
 use serde::{Deserialize, Serialize};
 use worker::wasm_bindgen::JsValue;
 use worker::{D1Database, Error, Result};
@@ -23,6 +23,18 @@ struct StoredRow {
     id: String,
     version: u64,
     envelope: String,
+}
+
+#[derive(Deserialize)]
+struct SnapshotRow {
+    #[serde(flatten)]
+    note: StoredRow,
+    notebook_generation: u64,
+}
+
+pub(super) struct NoteSnapshot {
+    pub note: StoredNote,
+    pub notebook_generation: u64,
 }
 
 impl StoredRow {
@@ -52,15 +64,25 @@ impl NoteStore {
             .results()
     }
 
-    pub async fn load(&self, id: &str) -> Result<Option<StoredNote>> {
-        let row: Option<StoredRow> = self
+    pub async fn load(&self, id: &str) -> Result<Option<NoteSnapshot>> {
+        // The versioned envelope and the generation must come from the same D1 snapshot.
+        let row: Option<SnapshotRow> = self
             .0
-            .prepare("SELECT id, version, envelope FROM notes WHERE id = ?1")
+            .prepare(
+                "SELECT id, version, envelope, generation AS notebook_generation
+                 FROM notes CROSS JOIN notebook_clock WHERE id = ?1 AND singleton = 1",
+            )
             .bind(&[id.into()])?
             .first(None)
             .await?;
 
-        row.map(StoredRow::into_note).transpose()
+        row.map(|row| {
+            Ok(NoteSnapshot {
+                note: row.note.into_note()?,
+                notebook_generation: row.notebook_generation,
+            })
+        })
+        .transpose()
     }
 
     pub async fn search(&self, positions: &[u16]) -> Result<Vec<StoredNote>> {

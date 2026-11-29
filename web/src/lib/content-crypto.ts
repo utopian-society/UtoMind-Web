@@ -52,16 +52,20 @@ export async function encryptJson(key: CryptoKey, scope: string, value: unknown)
   return { format: 1, nonce: toBase64Url(nonce), ciphertext: toBase64Url(new Uint8Array(ciphertext)) };
 }
 
-export async function decryptJson(key: CryptoKey, scope: string, envelope: unknown): Promise<unknown> {
+export function readEncryptedEnvelope(envelope: unknown): EncryptedEnvelope {
   if (typeof envelope !== 'object' || envelope === null
     || !('format' in envelope) || envelope.format !== 1
     || !('nonce' in envelope) || typeof envelope.nonce !== 'string' || envelope.nonce.length !== 16
     || !('ciphertext' in envelope) || typeof envelope.ciphertext !== 'string') {
     throw new Error('Invalid encrypted envelope');
   }
+  return { format: envelope.format, nonce: envelope.nonce, ciphertext: envelope.ciphertext };
+}
 
-  const nonce = fromBase64Url(envelope.nonce);
-  const ciphertext = fromBase64Url(envelope.ciphertext);
+export async function decryptJson(key: CryptoKey, scope: string, envelope: unknown): Promise<unknown> {
+  const encrypted = readEncryptedEnvelope(envelope);
+  const nonce = fromBase64Url(encrypted.nonce);
+  const ciphertext = fromBase64Url(encrypted.ciphertext);
   const plaintext = await crypto.subtle.decrypt(parameters(nonce, scope), key, ciphertext);
   return JSON.parse(decoder.decode(plaintext));
 }

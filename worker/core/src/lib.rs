@@ -1,6 +1,28 @@
+mod cards;
+mod http;
 mod notes;
 
-pub use notes::serve_notes;
+use http::Problem;
+use worker::{Env, Request, Response, Result};
 
 /// The Worker entry point constructs this only after verifying the sole owner.
 pub struct VerifiedOwner;
+
+/// Workspace reads and writes require verified identity before reading the body or binding D1.
+pub async fn serve_workspace(
+    request: Request,
+    env: &Env,
+    owner: Option<VerifiedOwner>,
+) -> Result<Response> {
+    let result = match owner {
+        Some(owner) if cards::matches(&request.path()) => cards::route(request, env, owner).await,
+        Some(owner) => notes::route(request, env, owner).await,
+        None => Err(Problem::Unauthorized),
+    };
+    let mut response = match result {
+        Ok(response) => response,
+        Err(problem) => problem.into_response()?,
+    };
+    response.headers_mut().set("Cache-Control", "no-store")?;
+    Ok(response)
+}
