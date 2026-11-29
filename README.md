@@ -29,7 +29,7 @@ npm run test:install
 npm test
 ```
 
-`npm test` 用 Playwright 啟動兩個本機 Wrangler（需空出 `8787`、`8788`），使用獨立的測試 D1。瀏覽器往返測試會檢查實際的請求、D1 紀錄，以及 `.artifacts/e2e-*/fixture.log`。
+`npm test` 用 Playwright 啟動兩個本機 Wrangler（預設 `8787`、`8788`），使用獨立的測試 D1。並行跑多個 worktree 時，可用 `UTOMIND_FIXTURE_PORT` 和 `UTOMIND_EDGE_PORT` 分配不同連接埠。瀏覽器往返測試會檢查實際的請求、D1 紀錄，以及 `.artifacts/e2e-*/fixture.log`。
 
 ## 筆記介面
 
