@@ -16,11 +16,18 @@ async function enterKnowledge(page: Page) {
 async function createSavedNote(page: Page, fields: Record<string, string>): Promise<string> {
   await page.getByRole('button', { name: '建立 Cornell 筆記' }).click();
   const written = page.waitForResponse((response) => response.request().method() === 'PUT' && response.ok());
-  for (const [name, text] of Object.entries(fields)) {
-    await page.getByRole('textbox', { name, exact: true }).fill(text);
+  await page.getByRole('textbox', { name: '提示題', exact: true }).fill(fields['提示題']);
+  if (fields['回想作答'] !== undefined) {
+    await page.getByRole('button', { name: '確認提示題' }).click();
+    await page.getByRole('textbox', { name: '回想作答', exact: true }).fill(fields['回想作答']);
+  }
+  if (fields['全篇小結'] !== undefined) {
+    await page.getByRole('button', { name: '確認作答' }).click();
+    await page.getByRole('button', { name: '確認核對' }).click();
+    await page.getByRole('textbox', { name: '全篇小結', exact: true }).fill(fields['全篇小結']);
   }
   const { id } = await (await written).json();
-  await expect(page.getByRole('status')).toHaveText('已儲存 · 版本 1');
+  await expect(page.getByRole('status')).toHaveText(/^已儲存 · 版本 \d+$/);
   await page.getByRole('button', { name: /返回筆記列表/ }).click();
   return id;
 }
@@ -71,12 +78,15 @@ test('英文忽略大小寫，繁簡有別，且可搜尋原作答、勘誤與�
   await page.getByRole('button', { name: '建立 Cornell 筆記' }).click();
   const written = page.waitForResponse((response) => response.request().method() === 'PUT' && response.ok());
   await page.getByRole('textbox', { name: '提示題' }).fill('What does the RÉSUMÉ say?');
+  await page.getByRole('button', { name: '確認提示題' }).click();
   const recall = page.getByRole('textbox', { name: '回想作答', exact: true });
   await recall.fill('I used Fifteen units.');
+  await page.getByRole('button', { name: '確認作答' }).click();
   await recall.focus();
   await recall.evaluate((input: HTMLTextAreaElement) => input.setSelectionRange(7, 14));
   await page.getByRole('button', { name: '標記所選字詞' }).click();
   await page.getByRole('textbox', { name: '更正文字' }).fill('Twelve');
+  await page.getByRole('button', { name: '確認核對' }).click();
   await page.getByRole('textbox', { name: '全篇小結' }).fill('請將正確值寫成繁體字。');
   await page.getByRole('button', { name: /返回筆記列表/ }).click();
   const { id } = await (await written).json();

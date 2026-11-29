@@ -8,7 +8,7 @@
   import type { CardRepository } from './lib/cards';
   import { newCornellNote, type CornellNote } from './lib/cornell';
   import { canSearchNotes } from './lib/note-search';
-  import type { NoteRepository, NoteVersion } from './lib/notes';
+  import type { NoteListEntry, NoteRepository } from './lib/notes';
 
   let { notes, cards, aiSettings, onhome }: {
     notes: NoteRepository;
@@ -16,7 +16,7 @@
     aiSettings?: AiSettingsRepository;
     onhome: () => void;
   } = $props();
-  let savedNotes = $state.raw<NoteVersion[]>([]);
+  let savedNotes = $state.raw<NoteListEntry[]>([]);
   let loadingList = $state(true);
   let openingId = $state<string | null>(null);
   let error = $state('');
@@ -138,11 +138,14 @@
           <button
             type="button"
             class="note-link"
-            aria-label={`開啟 Cornell 筆記 ${note.id.slice(0, 8)}`}
+            aria-label={`開啟 Cornell 筆記 ${note.displayName ?? note.id.slice(0, 8)}`}
             disabled={openingId !== null || loadingList}
             onclick={() => openNote(note.id)}
           >
-            <strong>Cornell 筆記 <code>{note.id.slice(0, 8)}</code></strong>
+            <strong>
+              {#if note.displayName}{note.displayName}
+              {:else}Cornell 筆記 <code>{note.id.slice(0, 8)}</code>{/if}
+            </strong>
             <span>{openingId === note.id ? '開啟中…' : `版本 ${note.version} →`}</span>
           </button>
         </li>
@@ -193,6 +196,7 @@
   }
 
   .note-link:hover { border-color: var(--green-ink); }
+  .note-link strong { overflow-wrap: anywhere; }
   .note-link span { color: var(--green-ink); }
   code { margin-inline-start: 0.4rem; color: var(--muted); font-weight: 500; }
 </style>

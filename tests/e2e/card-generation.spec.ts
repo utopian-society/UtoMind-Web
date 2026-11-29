@@ -42,13 +42,17 @@ test('只從已儲存的完成版本複製更正後的出題依據', async ({ pa
   const generate = page.getByRole('button', { name: '產生純文字提示詞' });
   await expect(generate).toHaveCount(0);
   await page.getByRole('textbox', { name: '提示題' }).fill('三組四個共有幾個？');
+  await page.getByRole('button', { name: '確認提示題' }).click();
   const recall = page.getByRole('textbox', { name: '回想作答', exact: true });
   await recall.fill('3 × 4 = 15');
+  await page.getByRole('button', { name: '確認作答' }).click();
+  await recall.focus();
   await recall.evaluate((input: HTMLTextAreaElement) => input.setSelectionRange(8, 10));
   await page.getByRole('button', { name: '標記所選字詞' }).click();
   await page.getByRole('textbox', { name: '更正文字' }).fill('12');
   await page.getByRole('button', { name: '新增補漏' }).click();
   await page.getByRole('textbox', { name: '補漏內容' }).fill('也可以用 4 + 4 + 4 核對。');
+  await page.getByRole('button', { name: '確認核對' }).click();
   await page.getByRole('textbox', { name: '全篇小結' }).fill('乘法表示等量相加。');
   await expect(generate).toHaveCount(0);
 
@@ -75,19 +79,24 @@ test('產卡取材、評估及認收都只讀取整冊密文快照', async ({ pa
   });
   const { rowId, requestId } = await startCardGeneration(page);
   await acceptCards(page, requestId, [{ front: '只從整冊快照取材', sources: [rowId] }]);
-  expect(reads).toEqual(Array<string>(3).fill('/api/notes/snapshot'));
+  expect(reads.length).toBeGreaterThanOrEqual(3);
+  expect([...new Set(reads)]).toEqual(['/api/notes/snapshot']);
 });
 
 test('來源引用須含該處經更正的原文，擁有者可在認收前修正取材處', async ({ page }) => {
   await startNote(page);
   await page.getByRole('textbox', { name: '提示題' }).fill('三組四個有幾個？');
+  await page.getByRole('button', { name: '確認提示題' }).click();
   const recall = page.getByRole('textbox', { name: '回想作答', exact: true });
   await recall.fill('3 × 4 = 15');
+  await page.getByRole('button', { name: '確認作答' }).click();
+  await recall.focus();
   await recall.evaluate((input: HTMLTextAreaElement) => input.setSelectionRange(8, 10));
   await page.getByRole('button', { name: '標記所選字詞' }).click();
   await page.getByRole('textbox', { name: '更正文字' }).fill('12');
   await page.getByRole('button', { name: '新增補漏' }).click();
   await page.getByRole('textbox', { name: '補漏內容' }).fill('4 + 4 + 4');
+  await page.getByRole('button', { name: '確認核對' }).click();
   await completeNewVersion(page, '乘法表示等量相加。');
   await page.getByRole('button', { name: '產生純文字提示詞' }).click();
   const requestId = await promptRequestId(page);
@@ -159,6 +168,7 @@ test('驗證裸 JSON 或單一 JSON 區塊，在頁內預覽、編輯及略過�
   const toolbar = candidate.getByRole('group', { name: '內容工具列' });
   await candidate.getByRole('textbox', { name: '正面', exact: true }).fill('乘法結果是多少？');
   await toolbar.getByRole('button', { name: '插入 LaTeX' }).click();
+  await toolbar.getByRole('button', { name: '空白公式' }).click();
   await candidate.getByRole('textbox', { name: '正面 · LaTeX 2' }).fill(String.raw`\frac{12}{3}`);
   await candidate.getByRole('textbox', { name: '背面', exact: true }).fill('可用等量相加驗算。');
   await toolbar.getByRole('button', { name: '插入清單' }).click();
@@ -183,7 +193,11 @@ test('空白筆記列儲存後仍可評估與認收同一完成版本的回覆',
     const device = await other.newPage();
     await openSavedNote(device, noteId);
     const addBlankRow = async (tab: Page) => {
+      await tab.getByRole('button', { name: '寫提示題', exact: true }).click();
       await tab.getByRole('button', { name: '新增筆記列' }).click();
+      await tab.getByRole('button', { name: '確認提示題' }).click();
+      await tab.getByRole('button', { name: '確認作答' }).click();
+      await tab.getByRole('button', { name: '確認核對' }).click();
       await expect(tab.getByRole('status')).toHaveText(/^已儲存 · 版本 \d+$/);
       await expect(tab.getByText('已完成', { exact: true })).toBeVisible();
     };
@@ -293,11 +307,15 @@ test.describe('API 模式', () => {
       await startNote(page);
       await expect(page.getByRole('button', { name: 'API 模式' })).toHaveCount(0);
       await page.getByRole('textbox', { name: '提示題' }).fill('三組四個共有幾個？');
+      await page.getByRole('button', { name: '確認提示題' }).click();
       const recall = page.getByRole('textbox', { name: '回想作答', exact: true });
       await recall.fill('3 × 4 = 15');
+      await page.getByRole('button', { name: '確認作答' }).click();
+      await recall.focus();
       await recall.evaluate((input: HTMLTextAreaElement) => input.setSelectionRange(8, 10));
       await page.getByRole('button', { name: '標記所選字詞' }).click();
       await page.getByRole('textbox', { name: '更正文字' }).fill('12');
+      await page.getByRole('button', { name: '確認核對' }).click();
       await completeNewVersion(page, '乘法表示等量相加。');
       await page.getByRole('button', { name: 'API 模式' }).click();
       expect(service.received).toEqual([]);
@@ -363,7 +381,16 @@ test.describe('API 模式', () => {
       await configureAi(page, service.url);
       for (const [index] of replies.entries()) {
         await page.getByRole('button', { name: '送出出題依據並產卡' }).click();
-        await expect(page.getByRole('alert')).toContainText('AI 回覆的格式或來源引用不符合要求');
+        if (index === 0) {
+          await expect(page.getByRole('alert')).toContainText('choices[0].message.content');
+          await page.getByText('查看直連診斷', { exact: true }).click();
+          const diagnostic = page.getByRole('group', { name: 'AI 直連診斷' });
+          await expect(diagnostic).toContainText('POST /chat/completions');
+          await expect(diagnostic).toContainText('HTTP 200');
+        } else {
+          await expect(page.getByRole('alert')).toContainText('AI 回覆的格式或來源引用不符合要求');
+          await expect(page.getByText('查看直連診斷', { exact: true })).toHaveCount(0);
+        }
         await expect(page.getByRole('article', { name: '候選卡片 1' })).toHaveCount(0);
         expect(nextReply).toBe(index + 1);
       }

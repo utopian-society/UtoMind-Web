@@ -12,12 +12,15 @@ export function registerCardLibrary() {
     await startNote(page);
     const first = page.getByRole('group', { name: '筆記列 1' });
     await first.getByRole('textbox', { name: '提示題' }).fill('第一列提示');
-    await first.getByRole('textbox', { name: '回想作答', exact: true }).fill('第一列答案');
     await page.getByRole('button', { name: '新增筆記列' }).click();
     const second = page.getByRole('group', { name: '筆記列 2' });
     await second.getByRole('textbox', { name: '提示題' }).fill('第二列提示');
+    await page.getByRole('button', { name: '確認提示題' }).click();
+    await first.getByRole('textbox', { name: '回想作答', exact: true }).fill('第一列答案');
     const secondRecall = second.getByRole('textbox', { name: '回想作答', exact: true });
     await secondRecall.fill('第二列答案');
+    await page.getByRole('button', { name: '確認作答' }).click();
+    await page.getByRole('button', { name: '確認核對' }).click();
     await page.getByRole('textbox', { name: '全篇小結' }).fill('本篇小結');
     const note = page.waitForResponse((response) =>
       new URL(response.url()).pathname.startsWith('/api/notes/') && response.request().method() === 'PUT' && response.ok());
@@ -42,8 +45,9 @@ export function registerCardLibrary() {
     const openLibrary = page.getByRole('button', { name: '卡庫' });
     const reminder = (front: string) => page.getByRole('article', { name: /卡片/ })
       .filter({ hasText: front }).getByText('卡片更新提醒', { exact: true });
+    await page.getByRole('button', { name: '闔書回想', exact: true }).click();
     await secondRecall.fill('');
-    await expect(page.getByText('未完成', { exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: '確認作答' })).toBeDisabled();
     await back.click();
     await openLibrary.click();
     await expect(reminder(fronts[1])).toBeVisible();
@@ -54,6 +58,8 @@ export function registerCardLibrary() {
     await back.click();
     await page.getByRole('button', { name: `開啟 Cornell 筆記 ${noteId.slice(0, 8)}` }).click();
     await secondRecall.fill('第二列答案');
+    await page.getByRole('button', { name: '確認作答' }).click();
+    await page.getByRole('button', { name: '確認核對' }).click();
     await page.getByRole('textbox', { name: '全篇小結' }).fill('本篇小結變更');
     await back.click();
     await openLibrary.click();
@@ -74,8 +80,10 @@ export function registerCardLibrary() {
     await completeNewVersion(page, '第二份筆記的小結已變動');
     await back.click();
     await openSavedNote(page, first.noteId);
+    await page.getByRole('button', { name: '闔書回想', exact: true }).click();
     await page.getByRole('textbox', { name: '回想作答', exact: true }).fill('第一份筆記的作答已變動');
     await back.click();
+    await expect(page.getByRole('button', { name: `開啟 Cornell 筆記 ${first.noteId.slice(0, 8)}` })).toBeVisible();
 
     const requests: string[] = [];
     page.on('request', (request) => {
@@ -117,12 +125,16 @@ export function registerCardLibrary() {
     const original = (await before.json()).cards.find((card: { id: string }) => card.id === id);
     const originalDocument = await decryptFixtureCard(page, id, original.envelope);
 
+    await page.getByRole('button', { name: '核對', exact: true }).click();
     const recall = page.getByRole('textbox', { name: '回想作答', exact: true });
+    await recall.focus();
     await recall.evaluate((input: HTMLTextAreaElement) => input.setSelectionRange(8, 10));
     await page.getByRole('button', { name: '標記所選字詞' }).click();
     await page.getByRole('textbox', { name: '更正文字' }).fill('十二');
+    await page.getByRole('button', { name: '闔書回想', exact: true }).click();
     await recall.fill('這是第一次無法定位的原作答');
-    await expect(page.getByText(/重新選取或移除.*失效的勘誤/)).toBeVisible();
+    await page.getByRole('button', { name: '確認作答' }).click();
+    await expect(page.getByText('找不到勘誤對應的原文。請重新選取或移除。')).toBeVisible();
 
     const back = page.getByRole('button', { name: /返回筆記列表/ });
     const openLibrary = page.getByRole('button', { name: '卡庫' });
@@ -164,6 +176,7 @@ export function registerCardLibrary() {
     await expect(reminder).toHaveCount(0);
     await back.click();
     await page.getByRole('button', { name: `開啟 Cornell 筆記 ${noteId.slice(0, 8)}` }).click();
+    await page.getByRole('button', { name: '闔書回想', exact: true }).click();
     await recall.fill('第二次變動，勘誤仍然無法定位');
     await back.click();
     await openLibrary.click();
@@ -381,7 +394,7 @@ export function registerCardLibrary() {
     try {
       const device = await other.newPage();
       await openSavedNote(device, noteId);
-      const remove = device.getByRole('button', { name: '刪除筆記' });
+      const remove = device.getByRole('button', { name: '刪除筆記', exact: true });
       await expect(remove).toBeEnabled();
       device.once('dialog', (dialog) => dialog.dismiss());
       await remove.click();

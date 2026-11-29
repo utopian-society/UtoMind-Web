@@ -19,7 +19,10 @@ export async function startNote(page: Page) {
 export async function startCardGeneration(page: Page) {
   await startNote(page);
   await page.getByRole('textbox', { name: '提示題' }).fill('倍數怎麼算？');
+  await page.getByRole('button', { name: '確認提示題' }).click();
   await page.getByRole('textbox', { name: '回想作答', exact: true }).fill('3 × 4 = 12');
+  await page.getByRole('button', { name: '確認作答' }).click();
+  await page.getByRole('button', { name: '確認核對' }).click();
   await page.getByRole('textbox', { name: '全篇小結' }).fill('乘法表示等量相加。');
   const rowId = (await page.locator('[data-note-row-id]').getAttribute('data-note-row-id'))!;
   const saved = page.waitForResponse((response) =>
@@ -90,7 +93,7 @@ export async function completeNewVersion(page: Page, summary: string) {
 
 export async function deleteOpenNote(page: Page) {
   page.once('dialog', (dialog) => dialog.accept());
-  await page.getByRole('button', { name: '刪除筆記' }).click();
+  await page.getByRole('button', { name: '刪除筆記', exact: true }).click();
 }
 
 export async function holdNextCardWrite(page: Page, path = '**/api/cards/*') {

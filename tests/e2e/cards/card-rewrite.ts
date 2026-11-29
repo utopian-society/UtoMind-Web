@@ -26,11 +26,15 @@ export function registerCardRewrites() {
     expect(rated.ok()).toBe(true);
     const schedule = await rated.json();
 
+    await page.getByRole('button', { name: '闔書回想', exact: true }).click();
     const recall = page.getByRole('textbox', { name: '回想作答', exact: true });
     await recall.fill('3 × 4 = 15');
+    await page.getByRole('button', { name: '確認作答' }).click();
+    await recall.focus();
     await recall.evaluate((input: HTMLTextAreaElement) => input.setSelectionRange(8, 10));
     await page.getByRole('button', { name: '標記所選字詞' }).click();
     await page.getByRole('textbox', { name: '更正文字' }).fill('12');
+    await page.getByRole('button', { name: '確認核對' }).click();
     await page.getByRole('textbox', { name: '全篇小結' }).fill('三組各四個，一起是十二。');
     const close = page.getByRole('button', { name: /返回筆記列表/ });
     const library = page.getByRole('button', { name: '卡庫' });
@@ -142,6 +146,7 @@ export function registerCardRewrites() {
         const route = await held;
         try {
           if (changedNote === '來源筆記的空白列') {
+            await device.getByRole('button', { name: '寫提示題', exact: true }).click();
             await device.getByRole('button', { name: '新增筆記列' }).click();
             await expect(device.getByRole('status')).toHaveText(/^已儲存 · 版本 \d+$/);
           } else {

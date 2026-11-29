@@ -125,11 +125,13 @@ function inspectCornellNote(document: CornellNote) {
     const review = { id: row.id, blank, hasCue, hasRecall, unfilled, unresolved };
     return { row, review, byTarget };
   });
-  const hasCompleteRow = rows.some(({ review }) => review.hasCue && review.hasRecall);
+  const canConfirmQuestions = rows.some(({ review }) => review.hasCue)
+    && rows.every(({ review }) => review.blank || review.hasCue);
+  const canConfirmRecall = canConfirmQuestions && rows.every(({ review }) => review.blank || review.hasRecall);
+  const canConfirmReview = canConfirmRecall
+    && rows.every(({ review }) => !review.unfilled && review.unresolved.size === 0);
   const hasSummary = hasContent(document.summary);
-  const ready = hasCompleteRow && hasSummary && rows.every(({ review }) => review.blank
-    || (review.hasCue && review.hasRecall && !review.unfilled && review.unresolved.size === 0));
-  return { rows, hasCompleteRow, hasSummary, ready };
+  return { rows, canConfirmQuestions, canConfirmRecall, canConfirmReview, hasSummary, ready: canConfirmReview && hasSummary };
 }
 
 export function reviewCornellNote(document: CornellNote) {
@@ -175,7 +177,7 @@ export function reviseCornellNote(previous: CornellNote, next: CornellNote): Cor
 }
 
 export async function confirmCornellNote(document: CornellNote): Promise<CornellNote | null> {
-  const content = questionContent(document);
+  const content = document.step === 'summary' ? questionContent(document) : null;
   return content ? { ...document, confirmation: `${crypto.randomUUID()}:${await sha256Json(content)}` } : null;
 }
 

@@ -7,7 +7,11 @@ export const mockKey = 'sk-fixture-ai-only';
 export async function startAiService(
   appOrigin: string,
   complete: (prompt: string) => unknown,
-  options: { allowOrigin?: (path: string) => boolean; redirectCompletion?: string } = {},
+  options: {
+    allowOrigin?: (path: string) => boolean;
+    redirectCompletion?: string;
+    modelsResponse?: () => { status: number; body: string };
+  } = {},
 ) {
   const received: { method: string; path: string; headers: IncomingHttpHeaders; body: string }[] = [];
   const preflights: string[] = [];
@@ -28,7 +32,9 @@ export async function startAiService(
     received.push({ method: request.method!, path, headers: request.headers, body });
     response.setHeader('Content-Type', 'application/json');
     if (request.method === 'GET' && path === '/provider/v1/models') {
-      response.end(JSON.stringify({ data: [{ id: 'fixture-other-model' }, { id: mockModel }] }));
+      const override = options.modelsResponse?.();
+      if (override) response.writeHead(override.status).end(override.body);
+      else response.end(JSON.stringify({ data: [{ id: 'fixture-other-model' }, { id: mockModel }] }));
     } else if (request.method === 'POST' && path === '/provider/v1/chat/completions') {
       if (options.redirectCompletion) {
         response.writeHead(307, { Location: options.redirectCompletion }).end();

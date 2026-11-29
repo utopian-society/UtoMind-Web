@@ -70,7 +70,8 @@ test('第 2 版筆記保留結構與 ID，在新版讀取時仍須確認完成',
 
   const saved = await notes.load(id);
   expect(saved.document).toEqual({
-    schemaVersion: 3, confirmation: null, rows: [{ ...legacyRow, corrections: [] }], summary: legacy.summary,
+    schemaVersion: 4, title: '', name: '', step: 'questions', confirmation: null,
+    rows: [{ ...legacyRow, corrections: [] }], summary: legacy.summary,
   });
   expect(await getQuestionSource(saved)).toBeNull();
 });
@@ -97,6 +98,7 @@ test('只有指紋的舊已完成筆記仍可出題，儲存空白列保留同�
   expect((await request.put(`/api/notes/${id}`, { headers: ownerHeaders, data: envelope })).ok()).toBe(true);
 
   const saved = await notes.load(id);
+  expect(saved.document.step).toBe('summary');
   const source = await getQuestionSource(saved);
   expect(source).toMatchObject({ ...evidence, completionVersion: expect.any(String) });
   await notes.save(id, { ...saved.document, rows: [...saved.document.rows, newCornellRow()] });
@@ -131,14 +133,14 @@ test('舊筆記可搜尋、保留筆記列與回想作答，續編後可搜尋�
   const firstParagraph = page.getByRole('textbox', { name: '回想作答', exact: true });
   const back = page.getByRole('button', { name: /返回筆記列表/ });
   await expect(page.getByRole('textbox', { name: '提示題' })).toHaveValue(cue);
-  await expect(firstParagraph).toHaveValue(recall);
-  await expect(page.getByRole('textbox', { name: '全篇小結' })).toHaveValue(summary);
-  const blockId = () => firstParagraph.evaluate((input) => input.closest('[data-content-block-id]')?.getAttribute('data-content-block-id'));
-  const before = await blockId();
 
   await back.click();
   await expect(open).toContainText('版本 1');
   await open.click();
+  await page.getByRole('button', { name: '確認提示題' }).click();
+  await expect(firstParagraph).toHaveValue(recall);
+  const blockId = () => firstParagraph.evaluate((input) => input.closest('[data-content-block-id]')?.getAttribute('data-content-block-id'));
+  const before = await blockId();
 
   await firstParagraph.focus();
   const toolbar = page.getByRole('group', { name: '內容工具列' });
@@ -156,7 +158,7 @@ test('舊筆記可搜尋、保留筆記列與回想作答，續編後可搜尋�
   const saved = await (await request.get(path, { headers: ownerHeaders })).json();
   expect(saved.version).toBeGreaterThan(1);
   expect(await decryptJson(key, scope, saved.envelope)).toMatchObject({
-    schemaVersion: 3,
+    schemaVersion: 4,
     rows: [{
       id: rowId,
       cue: [{ type: 'paragraph', text: cue }],

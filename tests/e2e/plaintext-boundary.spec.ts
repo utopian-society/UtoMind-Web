@@ -20,6 +20,8 @@ test('公式、清單與表格可加密儲存、重開並再編輯，明文留�
   await page.getByRole('button', { name: '建立 Cornell 筆記' }).click();
 
   const marker = randomUUID();
+  const title = `筆記標題 ${marker}-title`;
+  const name = `顯示名稱 ${marker}-name`;
   const cue = `提示題 ${marker}-cue`;
   const recall = `回想作答 ${marker}-recall`;
   const summary = `全篇小結 ${marker}-summary`;
@@ -32,10 +34,14 @@ test('公式、清單與表格可加密儲存、重開並再編輯，明文留�
   const tableText = '部分與整體';
   const editedCell = '整體比：21／34';
   const saved = page.getByRole('status');
+  await page.getByRole('textbox', { name: '筆記標題' }).fill(title);
+  await page.getByRole('textbox', { name: '顯示名稱（選填）' }).fill(name);
   await page.getByRole('textbox', { name: '提示題' }).fill(cue);
+  await page.getByRole('button', { name: '確認提示題' }).click();
   await page.getByRole('textbox', { name: '回想作答' }).fill(recall);
   const toolbar = page.getByRole('group', { name: '內容工具列' });
   await toolbar.getByRole('button', { name: '插入 LaTeX' }).click();
+  await toolbar.getByRole('button', { name: '空白公式' }).click();
   const formula = page.getByRole('textbox', { name: '回想作答 · LaTeX 2' });
   const preview = page.locator('[data-content-formula]');
   const fraction = preview.locator('math mfrac');
@@ -64,12 +70,15 @@ test('公式、清單與表格可加密儲存、重開並再編輯，明文留�
   await bottomCell.fill(tableText);
   const textIds = await Promise.all([secondEntry, bottomCell].map((entry) => entry.getAttribute('data-content-text-id')));
   expect(textIds.every(Boolean)).toBe(true);
+  await page.getByRole('button', { name: '確認作答' }).click();
+  await page.getByRole('button', { name: '確認核對' }).click();
   await page.getByRole('textbox', { name: '全篇小結' }).fill(summary);
+  await page.getByRole('button', { name: '闔書回想', exact: true }).click();
   await expect(saved).toHaveText(/^已儲存 · 版本 \d+$/);
 
   const first = await writes.at(-1)!.json();
   const back = page.getByRole('button', { name: /返回筆記列表/ });
-  const open = page.getByRole('button', { name: `開啟 Cornell 筆記 ${first.id.slice(0, 8)}` });
+  const open = page.getByRole('button', { name: `開啟 Cornell 筆記 ${name}` });
   await back.click();
   await open.click();
   await expect(formula).toHaveValue(latex);
@@ -108,7 +117,7 @@ test('公式、清單與表格可加密儲存、重開並再編輯，明文留�
   decipher.setAuthTag(cipherBytes.subarray(-16));
   const document = JSON.parse(Buffer.concat([decipher.update(cipherBytes.subarray(0, -16)), decipher.final()]).toString('utf8'));
   expect(document).toMatchObject({
-    schemaVersion: 3,
+    schemaVersion: 4, title, name, step: 'recall',
     rows: [{
       cue: [{ type: 'paragraph', text: cue }],
       recall: [
@@ -134,7 +143,7 @@ test('公式、清單與表格可加密儲存、重開並再編輯，明文留�
   await expect(secondEntry).toHaveAttribute('data-content-text-id', textIds[0]!);
   await expect(bottomCell).toHaveValue(editedCell);
   await expect(bottomCell).toHaveAttribute('data-content-text-id', textIds[1]!);
-  await expect(page.getByRole('textbox', { name: '全篇小結' })).toHaveValue(summary);
+  await expect(page.getByRole('textbox', { name: '筆記標題' })).toHaveValue(title);
 
   await back.click();
   const query = marker.toUpperCase();

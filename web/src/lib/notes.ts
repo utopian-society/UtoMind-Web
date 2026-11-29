@@ -1,10 +1,11 @@
 import { decryptJson, encryptJson, type ContentKeys } from './content-crypto';
-import { isUuidV4, readCornellNote, type CornellNote } from './cornell';
+import { isUuidV4, noteDisplayName, readCornellNote, type CornellNote } from './cornell';
 import { verifyCornellConfirmation } from './cornell-review';
 import { buildNoteIndex, canSearchNotes, prepareNoteSearch } from './note-search';
 import { requestWorkspace, type WorkspaceRequest } from './workspace-request';
 
 export type NoteVersion = Readonly<{ id: string; version: number }>;
+export type NoteListEntry = NoteVersion & Readonly<{ displayName: string | null }>;
 export type SavedNote = NoteVersion & Readonly<{ document: CornellNote }>;
 
 export type NotebookSnapshot = Readonly<{
@@ -14,8 +15,8 @@ export type NotebookSnapshot = Readonly<{
 }>;
 
 export interface NoteRepository {
-  list(): Promise<NoteVersion[]>;
-  search(query: string): Promise<NoteVersion[]>;
+  list(): Promise<NoteListEntry[]>;
+  search(query: string): Promise<NoteListEntry[]>;
   snapshot(): Promise<NotebookSnapshot>;
   load(id: string): Promise<SavedNote>;
   save(id: string, document: CornellNote): Promise<NoteVersion>;
@@ -80,32 +81,39 @@ export function createNoteRepository(
     return readSaved(stored);
   }
 
+  async function readNotebook() {
+    const result = await readJson('/api/notes/snapshot');
+    if (typeof result !== 'object' || result === null
+      || !('notebookGeneration' in result) || typeof result.notebookGeneration !== 'number'
+      || !Number.isSafeInteger(result.notebookGeneration) || result.notebookGeneration < 0
+      || !('notes' in result) || !Array.isArray(result.notes)) {
+      throw new Error('Invalid notebook snapshot');
+    }
+
+    const stored = new Map<string, StoredNote>();
+    for (const entry of result.notes) {
+      const note = readStored(entry);
+      if (stored.has(note.id)) throw new Error('Duplicate note in notebook snapshot');
+      stored.set(note.id, note);
+    }
+    return { notebookGeneration: result.notebookGeneration, stored };
+  }
+
   return {
     async list() {
-      const result = await readJson('/api/notes');
-      if (typeof result !== 'object' || result === null || !('notes' in result) || !Array.isArray(result.notes)) {
-        throw new Error('Invalid note list');
+      const { stored } = await readNotebook();
+      const entries: NoteListEntry[] = [];
+      for (const { id, version, envelope } of stored.values()) {
+        const document = await readDocument(id, envelope).catch(() => null);
+        entries.push({ id, version, displayName: document ? noteDisplayName(document) : null });
       }
-      return result.notes.map(readVersion);
+      return entries;
     },
 
     async snapshot() {
-      const result = await readJson('/api/notes/snapshot');
-      if (typeof result !== 'object' || result === null
-        || !('notebookGeneration' in result) || typeof result.notebookGeneration !== 'number'
-        || !Number.isSafeInteger(result.notebookGeneration) || result.notebookGeneration < 0
-        || !('notes' in result) || !Array.isArray(result.notes)) {
-        throw new Error('Invalid notebook snapshot');
-      }
-
-      const stored = new Map<string, StoredNote>();
-      for (const entry of result.notes) {
-        const note = readStored(entry);
-        if (stored.has(note.id)) throw new Error('Duplicate note in notebook snapshot');
-        stored.set(note.id, note);
-      }
+      const { notebookGeneration, stored } = await readNotebook();
       return {
-        notebookGeneration: result.notebookGeneration,
+        notebookGeneration,
         async load(id) {
           const note = stored.get(id);
           return note ? readSaved(note) : null;
@@ -125,12 +133,12 @@ export function createNoteRepository(
         throw new Error('Invalid note search response');
       }
 
-      const matches: NoteVersion[] = [];
+      const matches: NoteListEntry[] = [];
       for (const candidate of result.notes) {
         const { id, version, envelope } = readStored(candidate);
         // An unreadable candidate cannot be confirmed, and need not hide readable notes.
         const document = await readDocument(id, envelope).catch(() => null);
-        if (document && search.matches(document)) matches.push({ id, version });
+        if (document && search.matches(document)) matches.push({ id, version, displayName: noteDisplayName(document) });
       }
       return matches;
     },

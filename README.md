@@ -13,13 +13,17 @@ cargo install worker-build --version 0.8.7 --locked
 npm run dev:fixture
 ```
 
-開啟 [127.0.0.1:8787](http://127.0.0.1:8787)，選「知識學習」→「建立 Cornell 筆記」。填入一個或多個筆記列、小結；看到「已儲存 · 版本 N」後可回列表重開，或重新整理同一分頁後從首頁進入。測試入口只供本機合成資料使用；資料金鑰由分頁產生，以 `sessionStorage` 保留至分頁關閉。正式入口與測試入口使用各自的建置產物及本機 D1。
+開啟 [127.0.0.1:8787](http://127.0.0.1:8787)，選「知識學習」→「建立 Cornell 筆記」。輸入筆記標題；若另填顯示名稱，列表優先顯示該名稱。看到「已儲存 · 版本 N」後可回列表重開，或重新整理同一分頁後從首頁進入。測試入口只供本機合成資料使用；資料金鑰由分頁產生，以 `sessionStorage` 保留至分頁關閉。正式入口與測試入口使用各自的建置產物及本機 D1。
 
-在欄位中放置游標，再用置頂工具列新增段落、LaTeX、清單或表格。工具列會顯示插入的欄位。公式可一邊編輯一邊預覽，清單可調整項目，表格可調整列與欄。
+先寫提示題並按「確認提示題」，進入整本雙欄筆記：左欄看提示題，右欄作答。按「確認作答」後核對，按「確認核對」才寫小結。可以點珊瑚粉引導欄上較早的步驟返回修改；每一步未確認也會自動儲存。各列可獨立刪除。
+
+在要編輯的欄位放置游標，再用置頂工具列新增段落、LaTeX、清單或表格。按「插入 LaTeX」可直接選符號或範本；選到既有公式後，符號插入游標所在位置，旁邊會更新預覽。清單可調整項目，表格可調整列與欄。
 
 核對時，在一個段落、清單項目或表格儲存格內選字後點「標記所選字詞」，公式則點「標記整個公式」。原作答與更正並存；遺漏的內容可直接用「新增補漏」記在該筆記列。寫完小結並核對後點「確認完成」。若原文已無法對應，請重新選取或移除該則勘誤，再確認完成。
 
 在筆記列表用至少兩個字元搜尋已儲存的提示題、原作答、勘誤與小結。比對同一欄位內的連續文字，英文不分大小寫，中文保留繁簡差異。瀏覽器以獨立的搜尋金鑰建立 Bloom 索引與查詢位置；Worker 篩候選，瀏覽器解密確認命中。雲端可見重複查詢與候選規律。
+
+設定 API 模式時，如果「列出模型」或送出後失敗，可展開「查看直連診斷」查看請求端點與 HTTP 狀態；瀏覽器主控台也會留下 `[UtoMind AI]` 記錄。如果沒有 HTTP 狀態，可開啟瀏覽器的主控台或網路面板，重試並查看 `OPTIONS` 及接著的請求。診斷不會記錄金鑰或出題依據。
 
 `npm run dev` 在 [127.0.0.1:8788](http://127.0.0.1:8788) 執行正式入口。正式身分驗證接上前，知識學習維持鎖定，筆記 API 回傳 `401`。兩個啟動指令都會套用本機 migrations。
 
@@ -39,10 +43,10 @@ npm test
 
 | 路徑 | 介面 |
 | --- | --- |
-| [`web/src/lib/cornell.ts`](web/src/lib/cornell.ts)、[`web/src/NoteEditor.svelte`](web/src/NoteEditor.svelte) | `schemaVersion: 3` 在密文內保存每列勘誤和完成確認。新完成確認包含 UUID 和出題指紋，僅保存指紋的舊確認仍可讀取。第 1、2 版保留筆記列與區塊 ID，預設為未完成；第 1 版純文字保留為各欄位的單一段落。 |
+| [`web/src/lib/cornell.ts`](web/src/lib/cornell.ts)、[`web/src/NoteEditor.svelte`](web/src/NoteEditor.svelte) | `schemaVersion: 4` 在密文內保存標題、顯示名稱、目前編輯步驟、勘誤與完成確認。第 1 至 3 版皆可讀取；舊已完成筆記載入小結，其他從提示題開始且保留已存資料。第 1 版純文字讀為單一段落。 |
 | [`web/src/lib/cornell-review.ts`](web/src/lib/cornell-review.ts) | `getQuestionSource(savedNote)` 取用目前已完成的已存版本，回傳 `{ noteId, version, completionVersion, rows, summary }`；列包含可引用的 `id`、提示題 `cue`、更正後的 `recall` 和 `supplements`，小結可獨立引用。未完成時回傳 `null`。`getNoteSearchFields(document)` 取出可獨立比對的提示題、原作答、勘誤文字與小結。 |
 | [`web/src/lib/structured-content.ts`](web/src/lib/structured-content.ts)、[`web/src/ContentField.svelte`](web/src/ContentField.svelte)、[`web/src/ContentToolbar.svelte`](web/src/ContentToolbar.svelte) | 共用格式支援段落、LaTeX 公式、清單與表格；`readStructuredContent` 驗證資料。`ContentField` 提供 `onedit` 時可編輯，省略時唯讀渲染。 |
-| [`web/src/lib/content-crypto.ts`](web/src/lib/content-crypto.ts)、[`web/src/lib/notes.ts`](web/src/lib/notes.ts) | `importContentKeys(bytes)` 從已解鎖的資料金鑰匯入不可匯出的 AES-GCM 金鑰，並以 HKDF 衍生不可匯出的 HMAC 搜尋金鑰。`createNoteRepository(keys, request?)` 提供 `list`、`load`、`save` 與 `search(query)`（回傳命中筆記的 ID 和版本）。`App` 透過 `notes` prop 取得此介面。AES-GCM 的附加驗證資料綁定內容類別和筆記 ID。 |
+| [`web/src/lib/content-crypto.ts`](web/src/lib/content-crypto.ts)、[`web/src/lib/notes.ts`](web/src/lib/notes.ts) | `importContentKeys(bytes)` 從已解鎖的資料金鑰匯入不可匯出的 AES-GCM 金鑰，並以 HKDF 衍生不可匯出的 HMAC 搜尋金鑰。`createNoteRepository(keys, request?)` 提供 `list`、`load`、`save` 與 `search(query)`；列表與搜尋結果的顯示名稱在瀏覽器解密後取得。`App` 透過 `notes` prop 取得此介面。AES-GCM 的附加驗證資料綁定內容類別和筆記 ID。 |
 | [`web/src/lib/autosave.ts`](web/src/lib/autosave.ts) | 停止輸入後自動寫入，每份開啟的筆記同時只有一筆儲存請求；成功才更新已存版本，失敗保留未儲存草稿。 |
 | [`worker/src/auth.rs`](worker/src/auth.rs)、[`worker/core/src/notes/mod.rs`](worker/core/src/notes/mod.rs) | 正式驗證在 Worker 入口完成；筆記 API 先要求經驗證的擁有者，再讀取請求內容或存取 D1。測試入口位於 [`tests/harness/`](tests/harness/)。 |
 | [`worker/core/src/notes/store.rs`](worker/core/src/notes/store.rs)、[`worker/migrations/`](worker/migrations/) | D1 的 `notes` 在同一次 SQL 寫入更新密文封套、Bloom 索引與版本。`0002` 加入可為 `NULL` 的搜尋索引；舊筆記在下次儲存前一律列為候選，由瀏覽器解密確認。 |

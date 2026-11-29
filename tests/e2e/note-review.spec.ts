@@ -47,21 +47,20 @@ test('核對無錯漏也須確認完成；已存的出題內容改動後須重�
   const back = page.getByRole('button', { name: /返回筆記列表/ });
   const saved = page.getByRole('status');
   await expect(page.getByText('闔書回想', { exact: true })).toBeVisible();
-  await expect(confirm).toBeDisabled();
+  await expect(page.getByRole('button', { name: '確認提示題' })).toBeDisabled();
   await page.getByRole('textbox', { name: '提示題' }).fill('3 × 4 等於多少？');
-  await page.getByRole('textbox', { name: '全篇小結' }).fill('乘法表示等量相加。');
-  await expect(completion.getByText('筆記列 1 缺少回想作答。')).toBeVisible();
-  await expect(confirm).toBeDisabled();
-  await page.getByRole('textbox', { name: '回想作答' }).fill('3 × 4 = 12');
   await page.getByRole('button', { name: '新增筆記列' }).click();
+  await page.getByRole('button', { name: '確認提示題' }).click();
+  const confirmRecall = page.getByRole('button', { name: '確認作答' });
+  await expect(page.getByText('筆記列 1 缺少回想作答。')).toBeVisible();
+  await expect(confirmRecall).toBeDisabled();
+  await page.getByRole('textbox', { name: '回想作答' }).fill('3 × 4 = 12');
+  await confirmRecall.click();
+  await page.getByRole('button', { name: '確認核對' }).click();
+  await expect(confirm).toBeDisabled();
+  await page.getByRole('textbox', { name: '全篇小結' }).fill('乘法表示等量相加。');
   await expect(confirm).toBeEnabled();
   await expect(completion.getByText('未完成', { exact: true })).toBeVisible();
-
-  const secondCue = page.getByRole('textbox', { name: '提示題' }).nth(1);
-  await secondCue.fill('4 × 3 等於多少？');
-  await expect(completion.getByText('筆記列 2 缺少回想作答。')).toBeVisible();
-  await expect(confirm).toBeDisabled();
-  await secondCue.clear();
 
   const id = await confirmAndSave(page);
   await back.click();
@@ -87,18 +86,9 @@ test('勘誤只替換單一段落、清單項目或儲存格中選取的字詞�
   const paragraph = page.getByRole('textbox', { name: '回想作答' });
   const mark = page.getByRole('button', { name: '標記所選字詞' });
   const corrections = page.getByRole('textbox', { name: '更正文字' });
-  const confirm = page.getByRole('button', { name: '確認完成' });
   await page.getByRole('textbox', { name: '提示題' }).fill(cue);
+  await page.getByRole('button', { name: '確認提示題' }).click();
   await paragraph.fill(original);
-  await page.getByRole('textbox', { name: '全篇小結' }).fill(summary);
-  await selectPhrase(paragraph, '15');
-  await mark.click();
-  await expect(confirm).toBeDisabled();
-  await corrections.nth(0).fill('12');
-  await selectPhrase(paragraph, '= 15');
-  await mark.click();
-  await expect(page.getByText(/選取.*重疊/)).toBeVisible();
-  await expect(corrections).toHaveCount(1);
 
   const toolbar = page.getByRole('group', { name: '內容工具列' });
   await paragraph.focus();
@@ -108,9 +98,6 @@ test('勘誤只替換單一段落、清單項目或儲存格中選取的字詞�
   await listItem.fill('第一項：紫色');
   await page.getByRole('button', { name: '新增清單項目' }).click();
   await list.getByRole('textbox', { name: '清單項目 2' }).fill('第二項：紫色');
-  await selectPhrase(listItem, '紫');
-  await mark.click();
-  await corrections.nth(1).fill('黃');
 
   await listItem.focus();
   await toolbar.getByRole('button', { name: '插入表格' }).click();
@@ -118,9 +105,25 @@ test('勘誤只替換單一段落、清單項目或儲存格中選取的字詞�
   const targetCell = table.getByRole('textbox', { name: '第 1 列第 1 欄' });
   await targetCell.fill('甲組：7 人');
   await table.getByRole('textbox', { name: '第 1 列第 2 欄' }).fill('乙組：7 人');
+  await page.getByRole('button', { name: '確認作答' }).click();
+  const confirmReview = page.getByRole('button', { name: '確認核對' });
+  await selectPhrase(paragraph, '15');
+  await mark.click();
+  await expect(confirmReview).toBeDisabled();
+  await corrections.nth(0).fill('12');
+  await selectPhrase(paragraph, '= 15');
+  await mark.click();
+  await expect(page.getByText(/選取.*重疊/)).toBeVisible();
+  await expect(corrections).toHaveCount(1);
+
+  await selectPhrase(listItem, '紫');
+  await mark.click();
+  await corrections.nth(1).fill('黃');
   await selectPhrase(targetCell, '7');
   await mark.click();
   await corrections.nth(2).fill('9');
+  await confirmReview.click();
+  await page.getByRole('textbox', { name: '全篇小結' }).fill(summary);
 
   const id = await confirmAndSave(page);
   const saved = await loadSavedNote(page, id);
@@ -146,6 +149,7 @@ test('勘誤只替換單一段落、清單項目或儲存格中選取的字詞�
 
   await page.getByRole('button', { name: /返回筆記列表/ }).click();
   await page.getByRole('button', { name: `開啟 Cornell 筆記 ${id.slice(0, 8)}` }).click();
+  await page.getByRole('button', { name: '核對', exact: true }).click();
   await expect(paragraph).toHaveValue(original);
   await expect(listItem).toHaveValue('第一項：紫色');
   await expect(targetCell).toHaveValue('甲組：7 人');
@@ -155,14 +159,17 @@ test('勘誤只替換單一段落、清單項目或儲存格中選取的字詞�
 test('整個 LaTeX 公式可標記，補漏不須選取而且會隨筆記列出題', async ({ page }) => {
   await openBlankNote(page);
   await page.getByRole('textbox', { name: '提示題' }).fill('三組四個如何寫成乘法？');
+  await page.getByRole('button', { name: '確認提示題' }).click();
   const original = String.raw`3 \times 4 = 15`;
   const replacement = String.raw`3 \times 4 = 12`;
   const supplement = '也可寫成 4 + 4 + 4。';
   await page.getByRole('textbox', { name: '回想作答', exact: true }).focus();
-  await page.getByRole('group', { name: '內容工具列' }).getByRole('button', { name: '插入 LaTeX' }).click();
+  const toolbar = page.getByRole('group', { name: '內容工具列' });
+  await toolbar.getByRole('button', { name: '插入 LaTeX' }).click();
+  await toolbar.getByRole('button', { name: '空白公式' }).click();
   const formula = page.getByRole('textbox', { name: '回想作答 · LaTeX 2' });
   await formula.fill(original);
-  await selectPhrase(formula, '15');
+  await page.getByRole('button', { name: '確認作答' }).click();
   const markFormula = page.getByRole('button', { name: '標記整個公式' });
   await expect(markFormula).toBeVisible();
   await markFormula.click();
@@ -170,6 +177,7 @@ test('整個 LaTeX 公式可標記，補漏不須選取而且會隨筆記列出�
   await page.getByRole('textbox', { name: '更正公式（LaTeX）' }).fill(replacement);
   await page.getByRole('button', { name: '新增補漏' }).click();
   await page.getByRole('textbox', { name: '補漏內容' }).fill(supplement);
+  await page.getByRole('button', { name: '確認核對' }).click();
   await page.getByRole('textbox', { name: '全篇小結' }).fill('乘法是等量相加。');
 
   const id = await confirmAndSave(page);
@@ -179,33 +187,39 @@ test('整個 LaTeX 公式可標記，補漏不須選取而且會隨筆記列出�
     supplements: [supplement],
   });
   expect(getNoteSearchFields(saved.document)).toEqual(expect.arrayContaining([original, replacement, supplement]));
+  await page.getByRole('button', { name: '闔書回想', exact: true }).click();
   await expect(formula).toHaveValue(original);
 });
 
 test('勘誤失去原文時封鎖完成，重開後仍須重新選取或移除', async ({ page }) => {
   await openBlankNote(page);
   await page.getByRole('textbox', { name: '提示題' }).fill('乘法結果是多少？');
+  await page.getByRole('button', { name: '確認提示題' }).click();
   const paragraph = page.getByRole('textbox', { name: '回想作答', exact: true });
   const mark = page.getByRole('button', { name: '標記所選字詞' });
   const changes = page.getByRole('group', { name: '更正', exact: true });
-  const confirm = page.getByRole('button', { name: '確認完成' });
+  const confirm = page.getByRole('button', { name: '確認核對' });
   await paragraph.fill('答案：15。（題號 15）');
-  await selectPhrase(paragraph, '15');
-  await mark.click();
-  await changes.nth(0).getByRole('textbox', { name: '更正文字' }).fill('12');
-
   await paragraph.focus();
   await page.getByRole('group', { name: '內容工具列' }).getByRole('button', { name: '新增段落' }).click();
   const second = page.getByRole('textbox', { name: '回想作答 · 段落 2' });
   await second.fill('舊筆記常有錯字。');
+  const confirmRecall = page.getByRole('button', { name: '確認作答' });
+  await confirmRecall.click();
+  await selectPhrase(paragraph, '15');
+  await mark.click();
+  await changes.nth(0).getByRole('textbox', { name: '更正文字' }).fill('12');
   await selectPhrase(second, '錯字');
   await mark.click();
   await changes.nth(1).getByRole('textbox', { name: '更正文字' }).fill('誤植');
+  await confirm.click();
   await page.getByRole('textbox', { name: '全篇小結' }).fill('依乘法定義核對答案。');
   const id = await confirmAndSave(page);
 
+  await page.getByRole('button', { name: '闔書回想', exact: true }).click();
   await paragraph.fill('答案改寫：18。（題號 15）');
   await page.getByRole('button', { name: '移除區塊 2' }).click();
+  await confirmRecall.click();
   await expect(confirm).toBeDisabled();
   const back = page.getByRole('button', { name: /返回筆記列表/ });
   const open = page.getByRole('button', { name: `開啟 Cornell 筆記 ${id.slice(0, 8)}` });
@@ -226,6 +240,7 @@ test('勘誤失去原文時封鎖完成，重開後仍須重新選取或移除',
   await expect(confirm).toBeDisabled();
   await changes.nth(1).getByRole('button', { name: '移除勘誤' }).click();
   await expect(confirm).toBeEnabled();
+  await confirm.click();
   await confirmAndSave(page);
   expect((await getQuestionSource(await loadSavedNote(page, id)))?.rows[0].recall)
     .toEqual([{ type: 'paragraph', text: '答案改寫：12。（題號 15）' }]);

@@ -127,11 +127,21 @@ export function registerAiSettings() {
       await expect(page.getByRole('alert')).toContainText('跨來源請求（CORS）');
       expect(service.preflights).toContain(blockedPath);
       expect(service.received).toEqual([]);
+      const diagnose = page.getByText('查看直連診斷', { exact: true });
+      await expect(diagnose).toBeVisible({ timeout: 2_500 });
+      await diagnose.click();
+      const diagnostic = page.getByRole('group', { name: 'AI 直連診斷' });
+      await expect(diagnostic).toContainText('GET /models');
+      await expect(diagnostic).toContainText('瀏覽器未提供 HTTP 回應');
+      await expect(diagnostic).not.toContainText(mockKey);
 
       blockedPath = '/provider/v1/chat/completions';
       await configureAi(page, service.url);
       await page.getByRole('button', { name: '送出出題依據並產卡' }).click();
       await expect(page.getByRole('alert')).toContainText('跨來源請求（CORS）');
+      await diagnose.click();
+      await expect(diagnostic).toContainText('POST /chat/completions');
+      await expect(diagnostic).toContainText('瀏覽器未提供 HTTP 回應');
       expect(service.preflights).toContain(blockedPath);
       expect(service.received).toMatchObject([{ path: '/provider/v1/models' }]);
       await expect(page.getByRole('article', { name: '候選卡片 1' })).toHaveCount(0);
@@ -142,6 +152,44 @@ export function registerAiSettings() {
       await expect(page.getByRole('textbox', { name: '純文字提示詞' })).toHaveValue(/3 × 4 = 12/);
       await evaluateReply(page, cardReply(await promptRequestId(page), [rowId]));
       await expect(page.getByRole('article', { name: '候選卡片 1' })).toBeVisible();
+    } finally {
+      await service.close();
+    }
+  });
+
+  test('直連診斷區分服務的 HTTP 拒絕與不合法回應，不記錄回覆或金鑰', async ({ page, baseURL }) => {
+    const privateReply = 'fixture-provider-body-must-not-appear';
+    let modelResponse = { status: 401, body: JSON.stringify({ error: { message: privateReply } }) };
+    const service = await startAiService(new URL(baseURL!).origin, () => '', { modelsResponse: () => modelResponse });
+    const clientLog: string[] = [];
+    page.on('console', (message) => {
+      if (message.text().startsWith('[UtoMind AI]')) clientLog.push(message.text());
+    });
+    try {
+      await startCardGeneration(page);
+      await page.getByRole('button', { name: 'API 模式' }).click();
+      await page.getByRole('textbox', { name: '服務網址' }).fill(service.url);
+      await page.getByLabel('API 金鑰', { exact: true }).fill(mockKey);
+
+      const alert = page.getByRole('alert');
+      for (const testCase of [
+        { status: 401, body: modelResponse.body, hint: '檢查 API 金鑰' },
+        { status: 404, body: modelResponse.body, hint: 'API 基底網址' },
+        { status: 200, body: `<html>${privateReply}</html>`, hint: '不是有效的 JSON' },
+        { status: 200, body: JSON.stringify({ error: privateReply }), hint: 'data[].id' },
+      ]) {
+        modelResponse = testCase;
+        await page.getByRole('button', { name: '列出模型' }).click();
+        await expect(alert).toContainText(testCase.hint);
+        await expect(alert).not.toContainText(privateReply);
+        await page.getByText('查看直連診斷', { exact: true }).click();
+        const diagnostic = page.getByRole('group', { name: 'AI 直連診斷' });
+        await expect(diagnostic).toContainText('GET /models');
+        await expect(diagnostic).toContainText(`HTTP ${testCase.status}`);
+        await expect(diagnostic).not.toContainText(privateReply);
+      }
+      expect(clientLog).toHaveLength(4);
+      for (const value of [privateReply, mockKey, service.url]) expect(clientLog.join('\n')).not.toContain(value);
     } finally {
       await service.close();
     }
