@@ -20,7 +20,7 @@ export interface NoteRepository {
   search(query: string, courseId?: string): Promise<NoteListEntry[]>;
   snapshot(): Promise<NotebookSnapshot>;
   load(id: string): Promise<SavedNote>;
-  save(id: string, document: CornellNote, course: CourseReference): Promise<NoteVersion>;
+  save(id: string, document: CornellNote, course: CourseReference, baseVersion: number): Promise<NoteVersion>;
   remove(note: Pick<SavedNote, 'id' | 'version' | 'courseVersion'>): Promise<void>;
 }
 
@@ -152,7 +152,7 @@ export function createNoteRepository(
 
     load,
 
-    async save(id, document, { courseId, courseVersion }) {
+    async save(id, document, { courseId, courseVersion }, baseVersion) {
       const path = notePath(id);
       const validated = await verifyCornellConfirmation(readCornellNote(document));
       const [envelope, searchIndex] = await Promise.all([
@@ -162,9 +162,11 @@ export function createNoteRepository(
       const version = readVersion(await readJson(path, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...envelope, searchIndex, courseId, courseVersion }),
+        body: JSON.stringify({ ...envelope, searchIndex, courseId, courseVersion, baseVersion }),
       }));
-      if (version.id !== id || version.courseId !== courseId) throw new Error('Note response does not match');
+      if (version.id !== id || version.courseId !== courseId || version.version !== baseVersion + 1) {
+        throw new Error('Note response does not match');
+      }
       return version;
     },
 

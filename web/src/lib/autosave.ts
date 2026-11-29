@@ -10,7 +10,7 @@ const QUIET_MS = 600;
 
 export function createNoteAutosave(
   initialVersion: number | null,
-  save: (document: CornellNote) => Promise<NoteVersion>,
+  save: (document: CornellNote, baseVersion: number) => Promise<NoteVersion>,
   onstatus: (status: SaveStatus) => void,
 ) {
   let version = initialVersion;
@@ -19,6 +19,7 @@ export function createNoteAutosave(
   let timer: ReturnType<typeof setTimeout> | undefined;
   let inFlight: Promise<boolean> | undefined;
   let paused = false;
+  let conflicted = false;
   let disposed = false;
 
   function publish(phase: SaveStatus['phase']) {
@@ -27,7 +28,7 @@ export function createNoteAutosave(
 
   function schedule() {
     clearTimeout(timer);
-    if (queued && !inFlight && !paused && !disposed) {
+    if (queued && !inFlight && !paused && !conflicted && !disposed) {
       timer = setTimeout(() => { void commit(); }, Math.max(0, readyAt - Date.now()));
     }
   }
@@ -36,13 +37,14 @@ export function createNoteAutosave(
     clearTimeout(timer);
     if (inFlight) return inFlight;
     if (disposed || !queued) return Promise.resolve(true);
+    if (conflicted) return Promise.resolve(false);
 
     const snapshot = queued;
     queued = undefined;
     publish('saving');
 
     // Keep one write in flight. Edits during that write replace only the queued snapshot.
-    inFlight = Promise.resolve().then(() => save(snapshot)).then(
+    inFlight = Promise.resolve().then(() => save(snapshot, version ?? 0)).then(
       (saved) => {
         inFlight = undefined;
         version = saved.version;
@@ -64,7 +66,7 @@ export function createNoteAutosave(
     edit(document: CornellNote) {
       queued = document;
       readyAt = Date.now() + QUIET_MS;
-      publish(inFlight ? 'saving' : 'pending');
+      publish(inFlight ? 'saving' : conflicted ? 'error' : 'pending');
       schedule();
     },
 
@@ -83,6 +85,20 @@ export function createNoteAutosave(
     resume() {
       paused = false;
       schedule();
+    },
+
+    blockStaleDraft() {
+      conflicted = true;
+      clearTimeout(timer);
+      if (queued && !inFlight) publish('error');
+    },
+
+    useSavedVersion(next: number | null) {
+      clearTimeout(timer);
+      queued = undefined;
+      version = next;
+      conflicted = false;
+      publish('idle');
     },
 
     dispose() {

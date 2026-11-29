@@ -7,6 +7,7 @@ mod http;
 mod notes;
 
 use http::{Problem, respond_no_store};
+use serde::{Deserialize, Serialize};
 use worker::{Env, Request, Response, Result};
 
 /// The Worker entry point constructs this only after verifying the sole owner.
@@ -14,9 +15,29 @@ pub struct VerifiedOwner;
 
 /// Metadata that can be sent to other owner devices so they can read D1 again.
 #[non_exhaustive]
+#[derive(Deserialize, Serialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum WorkspaceChange {
-    Course { id: String, version: u64 },
-    CourseDeleted { id: String },
+    Course {
+        id: String,
+        version: u64,
+    },
+    CourseDeleted {
+        id: String,
+    },
+    Note {
+        id: String,
+        course_id: String,
+        version: Option<u64>,
+    },
+    Cards,
+    AiSettings {
+        version: u64,
+    },
 }
 
 /// Workspace reads and writes require verified identity before reading the body or binding D1.
@@ -40,18 +61,18 @@ pub async fn serve_workspace_with_notifications(
 ) -> Result<Response> {
     let result = match owner {
         Some(owner) if ai_settings::matches(&request.path()) => {
-            ai_settings::route(request, env, owner).await
+            ai_settings::route(request, env, owner, on_commit).await
         }
         Some(owner) if ai_relay::matches(&request.path()) => {
             ai_relay::route(request, env, owner).await
         }
         Some(owner) if cards::matches(&request.path()) => {
-            cards::route(request, env, owner, now).await
+            cards::route(request, env, owner, now, on_commit).await
         }
         Some(owner) if courses::matches(&request.path()) => {
             courses::route(request, env, owner, on_commit).await
         }
-        Some(owner) => notes::route(request, env, owner).await,
+        Some(owner) => notes::route(request, env, owner, on_commit).await,
         None => Err(Problem::Unauthorized),
     };
     respond_no_store(result)

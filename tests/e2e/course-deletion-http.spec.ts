@@ -7,7 +7,7 @@ import { createOpaqueCourse, opaqueEnvelope, ownerHeaders as headers } from './c
 async function saveNote(request: APIRequestContext, courseId: string, id = randomUUID()) {
   const response = await request.put(`/api/notes/${id}`, {
     headers,
-    data: { ...opaqueEnvelope(3), courseId, courseVersion: 1, searchIndex: 'f'.repeat(4096) },
+    data: { ...opaqueEnvelope(3), courseId, courseVersion: 1, baseVersion: 0, searchIndex: 'f'.repeat(4096) },
   });
   expect(response.status()).toBe(200);
   return id;
@@ -153,9 +153,9 @@ test('課程刪除交易失敗時保留筆記索引與複習進度，成功後�
     const latestGeneration = (await notebook()).notebookGeneration;
     expect((await accept(randomUUID(), courseId, latestGeneration)).status()).toBe(409);
     expect((await accept(cardId, otherId, latestGeneration)).status()).toBe(409);
-    for (const rejectedCourse of [courseId, otherId]) {
+    for (const [rejectedCourse, baseVersion] of [[courseId, 1], [otherId, 0]] as const) {
       expect((await request.put(`/api/notes/${noteId}`, {
-        headers, data: { ...envelope, courseId: rejectedCourse, courseVersion: 1, searchIndex: 'f'.repeat(4096) },
+        headers, data: { ...envelope, courseId: rejectedCourse, courseVersion: 1, baseVersion, searchIndex: 'f'.repeat(4096) },
       })).status()).toBe(409);
     }
     expect((await request.put(path, { headers, data: { baseVersion: 0, envelope } })).status()).toBe(409);

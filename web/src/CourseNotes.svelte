@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { untrack, type Snippet } from 'svelte';
+  import { onMount, untrack, type Snippet } from 'svelte';
   import CardGeneration from './CardGeneration.svelte';
   import NoteEditor from './NoteEditor.svelte';
   import type { AiSettingsRepository } from './lib/ai-settings';
@@ -8,9 +8,11 @@
   import type { Course } from './lib/courses';
   import { canSearchNotes } from './lib/note-search';
   import type { NoteListEntry, NoteRepository, SavedNote } from './lib/notes';
+  import { getWorkspaceChanges } from './lib/workspace-sync';
 
-  let { course, notes, cards, aiSettings, courseName, refreshCourseNames, visible, onoverview, ongraduate, busy, actions, management }: {
+  let { course, courseUnavailable, notes, cards, aiSettings, courseName, refreshCourseNames, visible, onoverview, ongraduate, busy, actions, management }: {
     course: Course;
+    courseUnavailable: boolean;
     notes: NoteRepository;
     cards?: CardRepository;
     aiSettings?: AiSettingsRepository;
@@ -33,18 +35,23 @@
   let submittedQuery = $state<{ text: string; all: boolean } | null>(null);
   let listRequest = 0;
 
-  async function refreshList() {
+  async function refreshList(background = false) {
     const request = ++listRequest;
     const query = submittedQuery;
-    loadingList = true;
-    savedNotes = [];
-    error = '';
+    if (!background) {
+      loadingList = true;
+      savedNotes = [];
+      error = '';
+    }
     try {
       const found = query === null
         ? await notes.list(course.id)
         : await notes.search(query.text, query.all ? undefined : course.id);
       if (request === listRequest && query?.all && found.length > 0) await refreshCourseNames();
-      if (request === listRequest) savedNotes = found;
+      if (request === listRequest) {
+        savedNotes = found;
+        error = '';
+      }
     } catch {
       if (request === listRequest) error = query === null ? '無法讀取筆記列表。' : '無法搜尋筆記。';
     } finally {
@@ -53,8 +60,17 @@
   }
 
   $effect(() => {
-    if (visible) untrack(() => { void refreshList(); });
+    if (visible && !active && !courseUnavailable) untrack(() => { void refreshList(); });
   });
+
+  const subscribe = getWorkspaceChanges();
+  onMount(() => subscribe((change) => {
+    if (!visible || active || courseUnavailable) return;
+    const allCourses = submittedQuery?.all === true;
+    if (change.kind === 'reconcile'
+      || (change.kind === 'note' && (allCourses || change.courseId === course.id))
+      || (change.kind === 'course' && (allCourses || change.id === course.id))) void refreshList(true);
+  }));
 
   function searchNotes(event: SubmitEvent) {
     event.preventDefault();
@@ -91,19 +107,23 @@
 
   function closeNote() {
     active = null;
-    void refreshList();
   }
 </script>
 
 {#if active && visible}
   {@const opened = active}
-  <NoteEditor initial={opened} courseLabel={courseName(opened.courseId)} save={notes.save} remove={notes.remove} onclose={closeNote}
-    ongraduate={() => ongraduate({ id: opened.courseId, version: opened.courseVersion })}>
-    {#snippet cardGeneration(id: string)}
+  <NoteEditor initial={opened} courseLabel={courseName(opened.courseId)} {notes} onclose={closeNote}
+    currentCourse={opened.courseId === course.id ? (courseUnavailable ? null : course) : undefined}
+    ongraduate={(base) => ongraduate({ id: base.courseId, version: base.courseVersion })}>
+    {#snippet cardGeneration(id, base, unavailable)}
       {#if cards}<CardGeneration {notes} {cards} {aiSettings}
-        target={{ noteId: id, course: { courseId: opened.courseId, courseVersion: opened.courseVersion } }} />{/if}
+        {unavailable} target={{ noteId: id, course: base }} />{/if}
     {/snippet}
   </NoteEditor>
+{:else if visible && courseUnavailable}
+  <button type="button" class="back-link" onclick={onoverview}>← 返回課程總覽</button>
+  <h1>課程已刪除</h1>
+  {@render management()}
 {:else if visible}
   <button type="button" class="back-link" onclick={onoverview} disabled={busy || openingId !== null}>← 返回課程總覽</button>
   <header class="section-header">
@@ -138,7 +158,7 @@
   {#if loadingList}
     <p role="status">{submittedQuery === null ? '讀取筆記列表中…' : '搜尋已儲存筆記中…'}</p>
   {:else if error}
-    <p role="alert">{error} <button type="button" class="secondary-button" onclick={refreshList}>重新整理</button></p>
+    <p role="alert">{error} <button type="button" class="secondary-button" onclick={() => refreshList()}>重新整理</button></p>
   {:else if submittedQuery !== null}
     <p role="status">找到 {savedNotes.length} 份 Cornell 筆記。</p>
   {/if}

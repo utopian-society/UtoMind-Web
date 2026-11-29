@@ -5,6 +5,7 @@ import { resolve } from 'node:path';
 import { parseEnv } from 'node:util';
 import { expect, test, type Page, type Request, type Route } from '@playwright/test';
 import { exportMarkdown } from './course-support';
+import { exerciseNoteSync, exercisePanelSync, monitorSync, observeSocketClosure, syncPath } from './owner-sync';
 
 const edgeOrigin = `http://127.0.0.1:${process.env.UTOMIND_EDGE_PORT ?? '8788'}`;
 const bootstrapPath = '/api/auth/bootstrap';
@@ -79,9 +80,9 @@ function edgeD1(sql: string): string {
   ], { encoding: 'utf8', env: { ...process.env, WRANGLER_SEND_METRICS: 'false' } });
 }
 
-function expireSession(cookie: string) {
+function expireSession(cookie: string, expiresAt = 1) {
   const digest = createHash('sha256').update(Buffer.from(cookie, 'base64url')).digest('base64url');
-  edgeD1(`UPDATE owner_sessions SET expires_at = 1 WHERE token_digest = '${digest}'`);
+  edgeD1(`UPDATE owner_sessions SET expires_at = ${expiresAt} WHERE token_digest = '${digest}'`);
 }
 
 function requestTo(page: Page, path: string, method: string) {
@@ -98,8 +99,8 @@ function decrypt(key: Buffer, envelope: { nonce: string; ciphertext: string }, c
   return Buffer.concat([decipher.update(bytes.subarray(0, -16)), decipher.final()]);
 }
 
-test('正式 App 只初始化一位擁有者，新裝置用同一主密語登入並解鎖', async ({ page, browser, request }) => {
-  test.setTimeout(60_000);
+test('正式 App 只初始化一位擁有者，獨立裝置登入、解鎖並同步已儲存內容', async ({ page, browser, request }) => {
+  test.setTimeout(90_000);
   const { OWNER_BOOTSTRAP_SECRET: bootstrap } = parseEnv(
     readFileSync(resolve(process.env.UTOMIND_E2E_DIR!, 'edge.env'), 'utf8'),
   );
@@ -119,6 +120,7 @@ test('正式 App 只初始化一位擁有者，新裝置用同一主密語登入
     candidate.on('pageerror', (failure) => browserDiagnostics.push(failure.message));
   };
   expect(await (await request.get(sessionPath)).json()).toEqual({ state: 'uninitialized' });
+  expect((await request.get(syncPath, { headers: { Origin: edgeOrigin, Upgrade: 'websocket' } })).status()).toBe(401);
   expect((await request.post(bootstrapPath, { headers: { Origin: edgeOrigin }, data: {} })).status()).toBe(401);
   expect((await request.post(bootstrapPath, {
     headers: { Origin: 'https://unrelated.example', Authorization: `Bearer ${bootstrap}` }, data: {},
@@ -163,11 +165,12 @@ test('正式 App 只初始化一位擁有者，新裝置用同一主密語登入
     );
     await owner.getByRole('textbox', { name: '筆記標題' }).fill(title);
     const saved = await pendingSave;
-    const { id } = await saved.json();
+    const { id, courseId } = await saved.json();
     await expect(owner.getByRole('status')).toHaveText(/^已儲存 · 版本 \d+$/);
 
     expect(await freshContext.cookies()).toEqual([]);
     const fresh = await freshContext.newPage();
+    const sync = await monitorSync(fresh);
     record(fresh);
     await openKnowledge(fresh);
     await expect(fresh.getByLabel('初始化憑證')).toHaveCount(0);
@@ -193,6 +196,9 @@ test('正式 App 只初始化一位擁有者，新裝置用同一主密語登入
     const openNote = () => openSavedNote(fresh, course, title);
     await openNote();
 
+    const notePath = `/api/notes/${id}`;
+    const notePrivate = await exerciseNoteSync(owner, fresh, id, courseId, title, sync, edgeD1);
+
     await openKnowledge(fresh);
     const unlock = fresh.getByRole('button', { name: '解鎖', exact: true });
     await fresh.getByLabel('主密語').fill(wrongPhrase);
@@ -201,23 +207,37 @@ test('正式 App 只初始化一位擁有者，新裝置用同一主密語登入
     await fresh.getByLabel('主密語').fill(phrase);
     await unlock.click();
     await openNote();
-    await fresh.getByRole('button', { name: /返回筆記列表/ }).click();
+    expect(requests.filter((outbound) => new URL(outbound.url()).pathname === loginPath)).toHaveLength(2);
+
+    // Verify the browser format and key boundaries with Node's independent crypto implementation.
+    const salt = Buffer.from(parameters.salt, 'base64url');
+    const root = argon2Sync('argon2id', {
+      message: Buffer.from(phrase), nonce: salt, parallelism: 1, memory: 19 * 1024, passes: 2, tagLength: 32,
+    });
+    const derive = (context: string) => Buffer.from(hkdfSync('sha256', root, salt, context, 32));
+    const hash = derive('UtoMind owner login hash v1');
+    const wrappingKey = derive('UtoMind owner wrapping key v1');
+    const dataKey = decrypt(wrappingKey, envelope, 'UtoMind owner data key envelope v1');
+    const key = await crypto.subtle.importKey('raw', Uint8Array.from(dataKey), 'AES-GCM', false, ['encrypt']);
+    const panelPrivate = await exercisePanelSync(owner, fresh, key, id, courseId, course, edgeD1);
     const { markdown } = await exportMarkdown(fresh);
     expect(markdown).toContain(`# ${course}\n`);
     expect(markdown).toContain(`### ${title}\n`);
-    expect(requests.filter((outbound) => new URL(outbound.url()).pathname === loginPath)).toHaveLength(2);
 
     const [freshCookie] = await freshContext.cookies(edgeOrigin);
     const [ownerCookie] = await owner.context().cookies(edgeOrigin);
     expect(freshCookie).toMatchObject({ name: sessionName, httpOnly: true, secure: true, sameSite: 'Strict' });
     expect(freshCookie.value === ownerCookie.value).toBe(false);
-    const notePath = `/api/notes/${id}`;
     const replay = { Cookie: `${sessionName}=${freshCookie.value}`, Origin: edgeOrigin };
+    expect((await request.get(syncPath, {
+      headers: { ...replay, Origin: 'https://unrelated.example', Upgrade: 'websocket' },
+    })).status()).toBe(403);
     expect((await request.get(notePath, { headers: replay })).status()).toBe(200);
     expect((await request.put(notePath, {
       headers: { ...replay, Origin: 'https://unrelated.example' }, data: saved.request().postDataJSON(),
     })).status()).toBe(403);
 
+    const observing = await observeSocketClosure(await freshContext.newPage());
     let hold!: (route: Route) => void;
     const held = new Promise<Route>((resolve) => { hold = resolve; });
     await fresh.route('**/api/courses/*/snapshot', hold, { times: 1 });
@@ -228,6 +248,7 @@ test('正式 App 只初始化一位擁有者，新裝置用同一主密語登入
     const pendingSnapshot = await pendingExport.fetch();
     expect(pendingSnapshot.status()).toBe(200);
     await fresh.getByRole('button', { name: '登出' }).click();
+    expect(await observing.code).toBe(4001);
     await expect(signIn).toBeVisible();
     await pendingExport.fulfill({ response: pendingSnapshot });
     await expect.poll(() => pendingExport.request().failure()?.errorText).toBe('net::ERR_ABORTED');
@@ -235,26 +256,20 @@ test('正式 App 只初始化一位擁有者，新裝置用同一主密語登入
     expect(await freshContext.cookies()).toEqual([]);
     expect((await request.get(notePath, { headers: replay })).status()).toBe(401);
     expect((await request.put(notePath, { headers: replay, data: saved.request().postDataJSON() })).status()).toBe(401);
+    expect((await request.get(syncPath, { headers: { ...replay, Upgrade: 'websocket' } })).status()).toBe(401);
 
     const expiring = { Cookie: `${sessionName}=${ownerCookie.value}`, Origin: edgeOrigin };
     expect((await request.get(notePath, { headers: expiring })).status()).toBe(200);
     // Keep the real cookie and exercise the Worker clock check independently of browser expiry.
-    expireSession(ownerCookie.value);
+    expireSession(ownerCookie.value, Date.now() + 5_000);
+    const expiringSocket = await observeSocketClosure(await owner.context().newPage());
+    expect(await expiringSocket.code).toBe(4001);
     expect((await request.get(notePath, { headers: expiring })).status()).toBe(401);
     expect((await request.put(notePath, { headers: expiring, data: saved.request().postDataJSON() })).status()).toBe(401);
     expect(await (await request.get(sessionPath, { headers: expiring })).json()).toEqual({ state: 'signedOut', parameters });
     await openKnowledge(owner);
     await expect(owner.getByRole('button', { name: '登入並解鎖' })).toBeVisible();
 
-    // Verify the browser format and the key boundaries with Node's independent crypto implementation.
-    const salt = Buffer.from(parameters.salt, 'base64url');
-    const root = argon2Sync('argon2id', {
-      message: Buffer.from(phrase), nonce: salt, parallelism: 1, memory: 19 * 1024, passes: 2, tagLength: 32,
-    });
-    const derive = (context: string) => Buffer.from(hkdfSync('sha256', root, salt, context, 32));
-    const hash = derive('UtoMind owner login hash v1');
-    const wrappingKey = derive('UtoMind owner wrapping key v1');
-    const dataKey = decrypt(wrappingKey, envelope, 'UtoMind owner data key envelope v1');
     expect(dataKey.length).toBe(32);
     expect(dataKey.equals(hash) || dataKey.equals(wrappingKey) || dataKey.equals(root)).toBe(false);
     const content = decrypt(dataKey, saved.request().postDataJSON(), `UtoMind JSON v1\0cornell-note:${id}`);
@@ -274,7 +289,7 @@ test('正式 App 只初始化一位擁有者，新裝置用同一主密語登入
     const keyVariants = [root, wrappingKey, dataKey].flatMap((bytes) => [
       bytes.toString('base64'), bytes.toString('base64url'), bytes.toString('hex'), JSON.stringify([...bytes]),
     ]);
-    const privateText = [...phrases, wrongPhrase, title, course, ...keyVariants];
+    const privateText = [...phrases, wrongPhrase, title, course, ...notePrivate, ...panelPrivate, ...keyVariants];
     const emptyUnlockStorage = { keys: [], hasPlaintext: false };
 
     await test.step('只有主動信任的設定檔能重開並讀取筆記', async () => {
@@ -385,13 +400,16 @@ test('正式 App 只初始化一位擁有者，新裝置用同一主密語登入
 
     const network = Buffer.concat(await Promise.all(traces));
     const privateContent = [...privateText, root, wrappingKey, dataKey];
-    const dump = edgeD1('SELECT * FROM owner_auth; SELECT * FROM owner_sessions; SELECT * FROM courses; SELECT * FROM notes');
+    const dump = edgeD1('SELECT * FROM owner_auth; SELECT * FROM owner_sessions; SELECT * FROM courses; SELECT * FROM notes; SELECT * FROM cards; SELECT * FROM ai_settings');
     const logs = readFileSync(process.env.UTOMIND_EDGE_LOG!);
-    for (const [surface, bytes] of Object.entries({ network, d1: Buffer.from(dump), logs, browser: Buffer.from(browserDiagnostics.join('\n')) })) {
+    const socketFrames = Buffer.from(sync.messages.join('\n'));
+    const browserLog = Buffer.from(browserDiagnostics.join('\n'));
+    for (const [surface, bytes] of Object.entries({ network, d1: Buffer.from(dump), logs, browserLog, socketFrames })) {
       expect(privateContent.some((secret) => bytes.includes(secret)), `${surface} 不應包含明文`).toBe(false);
     }
     const credentials = [bootstrap, hash.toString('base64url'), ownerCookie.value, freshCookie.value];
-    expect(credentials.some((secret) => logs.includes(secret) || dump.includes(secret))).toBe(false);
+    expect(credentials.some((secret) => logs.includes(secret) || dump.includes(secret) || socketFrames.includes(secret))).toBe(false);
+    expect(socketFrames.includes(signedIn.sessionId)).toBe(false);
   } finally {
     await freshContext.close();
     await otherContext.close();

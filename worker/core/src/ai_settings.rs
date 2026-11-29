@@ -1,6 +1,6 @@
-use crate::VerifiedOwner;
 use crate::ai_relay::{Failure, RelayPolicy, is_commitment};
 use crate::http::{ApiResult, Envelope, MAX_SAFE_JS_INTEGER, Problem, read_json};
+use crate::{VerifiedOwner, WorkspaceChange};
 use serde::Deserialize;
 use serde_json::json;
 use worker::{Env, Method, Request, Response, wasm_bindgen::JsValue};
@@ -61,12 +61,15 @@ pub(crate) async fn route(
     mut request: Request,
     env: &Env,
     _owner: VerifiedOwner,
+    on_commit: impl FnOnce(WorkspaceChange),
 ) -> ApiResult<Response> {
     match (request.path().as_str(), request.method()) {
         (PATH, Method::Get) => load(&request, env).await,
-        (PATH, Method::Put) => save(&mut request, env).await,
+        (PATH, Method::Put) => version_response(save(&mut request, env).await?, on_commit),
         (CONSENT_PATH, Method::Post) => approve_draft(&mut request, env).await,
-        (CONSENT_PATH, Method::Delete) => withdraw(&mut request, env).await,
+        (CONSENT_PATH, Method::Delete) => {
+            version_response(withdraw(&mut request, env).await?, on_commit)
+        }
         (PATH, _) => Err(Problem::MethodNotAllowed("GET, PUT")),
         _ => Err(Problem::MethodNotAllowed("POST, DELETE")),
     }
@@ -102,7 +105,7 @@ async fn load(request: &Request, env: &Env) -> ApiResult<Response> {
     Ok(response)
 }
 
-async fn save(request: &mut Request, env: &Env) -> ApiResult<Response> {
+async fn save(request: &mut Request, env: &Env) -> ApiResult<Option<u64>> {
     let write: SettingsWrite =
         read_json(request, MAX_SETTINGS_BYTES, Problem::InvalidEnvelope).await?;
     if !write.envelope.is_supported()
@@ -120,7 +123,7 @@ async fn save(request: &mut Request, env: &Env) -> ApiResult<Response> {
     };
     let envelope = serde_json::to_string(&write.envelope).map_err(|_| Problem::Internal)?;
     // One write compares the settings version and any consent before promoting a draft.
-    let version = env
+    Ok(env
         .d1("DB")?
         .prepare(
             "INSERT INTO ai_settings (singleton, version, envelope, consent_destination, consent_scope)
@@ -137,8 +140,7 @@ async fn save(request: &mut Request, env: &Env) -> ApiResult<Response> {
         )
         .bind(&[(write.base_version as f64).into(), envelope.into(), destination, scope])?
         .first::<u64>(Some("version"))
-        .await?;
-    version_response(version)
+        .await?)
 }
 
 async fn approve_draft(request: &mut Request, env: &Env) -> ApiResult<Response> {
@@ -173,12 +175,12 @@ async fn approve_draft(request: &mut Request, env: &Env) -> ApiResult<Response> 
     Ok(Response::empty()?.with_status(204))
 }
 
-async fn withdraw(request: &mut Request, env: &Env) -> ApiResult<Response> {
+async fn withdraw(request: &mut Request, env: &Env) -> ApiResult<Option<u64>> {
     let write: Withdrawal = read_json(request, 512, Failure::InvalidRequest.into()).await?;
     if write.base_version == 0 || write.base_version >= MAX_SAFE_JS_INTEGER {
         return Err(Failure::InvalidRequest.into());
     }
-    let version = env
+    Ok(env
         .d1("DB")?
         .prepare(
             "UPDATE ai_settings SET version = version + 1, consent_destination = NULL, consent_scope = NULL
@@ -186,12 +188,15 @@ async fn withdraw(request: &mut Request, env: &Env) -> ApiResult<Response> {
         )
         .bind(&[(write.base_version as f64).into()])?
         .first::<u64>(Some("version"))
-        .await?;
-    version_response(version)
+        .await?)
 }
 
-fn version_response(version: Option<u64>) -> ApiResult<Response> {
+fn version_response(
+    version: Option<u64>,
+    on_commit: impl FnOnce(WorkspaceChange),
+) -> ApiResult<Response> {
     let version = version.ok_or(Failure::SettingsChanged)?;
+    on_commit(WorkspaceChange::AiSettings { version });
     Ok(Response::from_json(&json!({ "version": version }))?)
 }
 

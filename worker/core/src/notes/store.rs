@@ -189,18 +189,20 @@ impl NoteStore {
         id: &str,
         course_id: &str,
         course_version: u64,
+        base_version: u64,
         envelope: &Envelope,
         search_index: Option<&str>,
     ) -> Result<Option<NoteVersion>> {
         let envelope = serde_json::to_string(envelope)
             .map_err(|_| Error::RustError("Could not serialize envelope".into()))?;
 
-        // Course eligibility, the ciphertext, and the search index share one write.
+        // Match both versions in the write that commits the envelope and its search index.
         self.0
             .prepare(
                 "INSERT INTO notes (id, version, envelope, search_index, course_id)
                   SELECT ?1, 1, ?2, ?3, id FROM courses WHERE id = ?4 AND status = 'active' AND version = ?5
-                   AND NOT EXISTS (SELECT 1 FROM deleted_note_ids WHERE id = ?1)
+                    AND NOT EXISTS (SELECT 1 FROM deleted_note_ids WHERE id = ?1)
+                    AND ?6 = COALESCE((SELECT version FROM notes WHERE id = ?1), 0)
                  ON CONFLICT(id) DO UPDATE SET version = notes.version + 1,
                      envelope = excluded.envelope, search_index = excluded.search_index
                  WHERE notes.course_id = excluded.course_id
@@ -212,22 +214,26 @@ impl NoteStore {
                 search_index.map_or(JsValue::NULL, Into::into),
                 course_id.into(),
                 (course_version as f64).into(),
+                (base_version as f64).into(),
             ])?
             .first(None)
             .await
     }
 
-    pub async fn remove(&self, id: &str, base_version: u64, course_version: u64) -> Result<bool> {
-        let removed: Option<String> = self
-            .0
+    pub async fn remove(
+        &self,
+        id: &str,
+        base_version: u64,
+        course_version: u64,
+    ) -> Result<Option<String>> {
+        self.0
             .prepare(
                 "DELETE FROM notes WHERE id = ?1 AND version = ?2
                   AND EXISTS (SELECT 1 FROM courses WHERE id = notes.course_id AND status = 'active' AND version = ?3)
-                 RETURNING id",
+                  RETURNING course_id",
             )
             .bind(&[id.into(), (base_version as f64).into(), (course_version as f64).into()])?
-            .first(Some("id"))
-            .await?;
-        Ok(removed.is_some())
+            .first(Some("course_id"))
+            .await
     }
 }

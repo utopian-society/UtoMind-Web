@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import ContentField from './ContentField.svelte';
   import { ReviewUnavailableError, type CardRepository, type ReviewRating, type SavedCard } from './lib/cards';
+  import { getWorkspaceChanges } from './lib/workspace-sync';
 
   let { cards, backLabel, onclose }: { cards: CardRepository; backLabel: string; onclose: () => void } = $props();
 
@@ -23,6 +24,7 @@
   let trial = $state('');
   let flipped = $state(false);
   let closed = false;
+  let refreshPending = false;
 
   function showCard(card: SavedCard | null) {
     current = card;
@@ -31,7 +33,12 @@
   }
 
   async function refresh() {
-    if (closed || loading || saving) return;
+    if (closed) return;
+    if (loading || saving) {
+      refreshPending = true;
+      return;
+    }
+    refreshPending = false;
     loading = true;
     loadFailed = false;
     try {
@@ -49,6 +56,7 @@
       loadFailed = true;
     } finally {
       loading = false;
+      if (refreshPending) void refresh();
     }
   }
 
@@ -56,24 +64,33 @@
     if (!current || !flipped || saving || loading) return;
     saving = true;
     ratingError = '';
+    let advance = true;
     try {
       await cards.review(current, rating);
     } catch (error) {
-      if (!(error instanceof ReviewUnavailableError)) {
+      if (error instanceof ReviewUnavailableError) {
+        ratingError = '這次複習已不可提交，請依最新卡面及複習進度繼續。';
+      } else {
         ratingError = '無法儲存複習評級，請重試。';
-        return;
+        advance = false;
       }
-      ratingError = '這次複習已不可提交，請依最新卡面及複習進度繼續。';
     } finally {
       saving = false;
     }
-    showCard(null);
-    void refresh();
+    if (advance) showCard(null);
+    if (advance || refreshPending) void refresh();
   }
 
+  const subscribe = getWorkspaceChanges();
   onMount(() => {
     void refresh();
-    return () => { closed = true; };
+    const unsubscribe = subscribe((change) => {
+      if (change.kind === 'reconcile' || change.kind === 'cards' || change.kind === 'course') void refresh();
+    });
+    return () => {
+      closed = true;
+      unsubscribe();
+    };
   });
 
   $effect(() => {
