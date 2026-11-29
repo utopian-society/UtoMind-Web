@@ -17,7 +17,7 @@ export function registerCardLibrary() {
     await page.context().setExtraHTTPHeaders(fixtureTime(now));
 
     const first = await startCardGeneration(page, firstCourse);
-    const [firstId] = await acceptCards(page, first.requestId, [{ front: '數學卡片內容', sources: [first.rowId] }]);
+    const [firstId] = await acceptCards(page, first.requestId, [{ front: '數學卡片內容', sources: [first.rowAlias] }]);
     const { courseId } = await (await page.request.get(`/api/notes/${first.noteId}`, { headers })).json();
     const rated = await page.request.post(`/api/cards/${firstId}/review`, {
       headers, data: { contentVersion: 1, scheduleVersion: 0, rating: 'good' },
@@ -28,7 +28,7 @@ export function registerCardLibrary() {
     await expect(page.getByRole('heading', { name: firstCourse, exact: true })).toBeVisible();
 
     const second = await startCardGeneration(page, secondCourse);
-    const [secondId] = await acceptCards(page, second.requestId, [{ front: '統計卡片內容', sources: [second.rowId] }]);
+    const [secondId] = await acceptCards(page, second.requestId, [{ front: '統計卡片內容', sources: [second.rowAlias] }]);
     await page.getByRole('button', { name: /返回筆記列表/ }).click();
     await page.getByRole('button', { name: '課程卡片', exact: true }).click();
     const card = (id: string) => page.getByRole('article', { name: `卡片 ${id.slice(0, 8)}` });
