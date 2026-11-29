@@ -4,6 +4,7 @@ import { mkdtempSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { parseEnv } from 'node:util';
 import { expect, test, type Page, type Request, type Route } from '@playwright/test';
+import { exportMarkdown } from './course-support';
 
 const edgeOrigin = `http://127.0.0.1:${process.env.UTOMIND_EDGE_PORT ?? '8788'}`;
 const bootstrapPath = '/api/auth/bootstrap';
@@ -200,6 +201,10 @@ test('正式 App 只初始化一位擁有者，新裝置用同一主密語登入
     await fresh.getByLabel('主密語').fill(phrase);
     await unlock.click();
     await openNote();
+    await fresh.getByRole('button', { name: /返回筆記列表/ }).click();
+    const { markdown } = await exportMarkdown(fresh);
+    expect(markdown).toContain(`# ${course}\n`);
+    expect(markdown).toContain(`### ${title}\n`);
     expect(requests.filter((outbound) => new URL(outbound.url()).pathname === loginPath)).toHaveLength(2);
 
     const [freshCookie] = await freshContext.cookies(edgeOrigin);
@@ -213,8 +218,20 @@ test('正式 App 只初始化一位擁有者，新裝置用同一主密語登入
       headers: { ...replay, Origin: 'https://unrelated.example' }, data: saved.request().postDataJSON(),
     })).status()).toBe(403);
 
+    let hold!: (route: Route) => void;
+    const held = new Promise<Route>((resolve) => { hold = resolve; });
+    await fresh.route('**/api/courses/*/snapshot', hold, { times: 1 });
+    const lateDownloads: string[] = [];
+    fresh.on('download', (download) => lateDownloads.push(download.suggestedFilename()));
+    await fresh.getByRole('button', { name: '匯出 Markdown', exact: true }).click();
+    const pendingExport = await held;
+    const pendingSnapshot = await pendingExport.fetch();
+    expect(pendingSnapshot.status()).toBe(200);
     await fresh.getByRole('button', { name: '登出' }).click();
     await expect(signIn).toBeVisible();
+    await pendingExport.fulfill({ response: pendingSnapshot });
+    await expect.poll(() => pendingExport.request().failure()?.errorText).toBe('net::ERR_ABORTED');
+    expect(lateDownloads).toEqual([]);
     expect(await freshContext.cookies()).toEqual([]);
     expect((await request.get(notePath, { headers: replay })).status()).toBe(401);
     expect((await request.put(notePath, { headers: replay, data: saved.request().postDataJSON() })).status()).toBe(401);

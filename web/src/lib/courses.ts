@@ -1,5 +1,6 @@
+import { readCardDocument, type CardSides } from './card-content';
 import { decryptJson, encryptJson } from './content-crypto';
-import { isUuidV4 } from './cornell';
+import { isUuidV4, readCornellNote, type CornellNote } from './cornell';
 import { requestWorkspace, type WorkspaceRequest } from './workspace-request';
 
 export type CourseStatus = 'active' | 'graduated';
@@ -7,12 +8,18 @@ type CourseVersion = Readonly<{ id: string; status: CourseStatus; version: numbe
 export type Course = CourseVersion & Readonly<{ name: string | null }>;
 export type CourseReference = Readonly<{ courseId: string; courseVersion: number }>;
 export type CourseMembership = CourseReference & Readonly<{ courseStatus: CourseStatus }>;
+export type CourseExportSnapshot = Readonly<{
+  name: string;
+  notes: readonly CornellNote[];
+  cards: readonly CardSides[];
+}>;
 
 export interface CourseRepository {
   list(): Promise<Course[]>;
   create(name: string): Promise<Course>;
   rename(base: CourseVersion, name: string): Promise<Course>;
   changeStatus(base: Pick<CourseVersion, 'id' | 'version'>, status: CourseStatus): Promise<Course>;
+  loadExportSnapshot(id: string, signal?: AbortSignal): Promise<CourseExportSnapshot>;
 }
 
 export class CourseChangedError extends Error {}
@@ -44,6 +51,19 @@ export function createCourseRepository(
     }
     const name = await decryptJson(dataKey, courseScope(value.id), value.envelope).catch(() => null);
     return { id: value.id, status: value.status, version: value.version, name: typeof name === 'string' && name.trim() ? name : null };
+  }
+
+  function readDocuments<T>(entries: unknown[], courseId: string, scope: string, read: (value: unknown) => T): Promise<T[]> {
+    const seen = new Set<string>();
+    return Promise.all(Array.from(entries, async (entry: unknown) => {
+      if (typeof entry !== 'object' || entry === null
+        || !('id' in entry) || !isUuidV4(entry.id) || seen.has(entry.id)
+        || !('courseId' in entry) || entry.courseId !== courseId || !('envelope' in entry)) {
+        throw new Error('Invalid course snapshot content');
+      }
+      seen.add(entry.id);
+      return read(await decryptJson(dataKey, `${scope}:${entry.id}`, entry.envelope));
+    }));
   }
 
   async function loadList() {
@@ -115,6 +135,28 @@ export function createCourseRepository(
         throw new Error('Course response does not match');
       }
       return course;
+    },
+
+    async loadExportSnapshot(id, signal) {
+      if (!isUuidV4(id)) throw new Error('Invalid course ID');
+      const response = await requestWorkspace(request, `/api/courses/${id}/snapshot`, { signal });
+      if (!response.ok) throw new Error('Could not read course snapshot');
+      const result: unknown = await response.json();
+      if (typeof result !== 'object' || result === null || !('course' in result)
+        || !('notes' in result) || !Array.isArray(result.notes) || !('cards' in result) || !Array.isArray(result.cards)) {
+        throw new Error('Invalid course snapshot');
+      }
+      const course = await readCourse(result.course);
+      if (course.id !== id || course.name === null) throw new Error('Unreadable course in snapshot');
+      signal?.throwIfAborted();
+      const [notes, cards] = await Promise.all([
+        readDocuments(result.notes, id, 'cornell-note', readCornellNote),
+        readDocuments(result.cards, id, 'card', (value) => {
+          const { front, back } = readCardDocument(value);
+          return { front, back };
+        }),
+      ]);
+      return { name: course.name, notes, cards };
     },
   };
 }

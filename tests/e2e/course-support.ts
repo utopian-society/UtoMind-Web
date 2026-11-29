@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import { expect, type APIRequestContext, type Page } from '@playwright/test';
 import fixture from '../harness/fixture.json' with { type: 'json' };
 
@@ -40,4 +41,10 @@ export async function enterTestCourse(page: Page, name = '測試課程') {
   const open = courseButton(page, name);
   if (await open.count() === 0) await createCourse(page, name);
   await open.click();
+}
+
+export async function exportMarkdown(page: Page) {
+  const button = page.getByRole('button', { name: '匯出 Markdown', exact: true });
+  const [download] = await Promise.all([page.waitForEvent('download'), button.click()]);
+  return { filename: download.suggestedFilename(), markdown: await readFile(await download.path(), 'utf8') };
 }
