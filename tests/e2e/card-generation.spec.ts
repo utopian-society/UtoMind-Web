@@ -1,6 +1,9 @@
 import { execFileSync } from 'node:child_process';
 import { createDecipheriv } from 'node:crypto';
-import { expect, test, type Browser, type Page, type Route } from '@playwright/test';
+import { readFileSync } from 'node:fs';
+import { createServer, type IncomingHttpHeaders } from 'node:http';
+import { stripVTControlCharacters } from 'node:util';
+import { expect, test, type Browser, type Page, type Request, type Route } from '@playwright/test';
 import fixture from '../harness/fixture.json' with { type: 'json' };
 
 async function startNote(page: Page) {
@@ -26,6 +29,10 @@ async function startCardGeneration(page: Page) {
 
 async function promptRequestId(page: Page) {
   const prompt = await page.getByRole('textbox', { name: '純文字提示詞' }).inputValue();
+  return requestIdFromPrompt(prompt);
+}
+
+function requestIdFromPrompt(prompt: string) {
   const match = /"requestId":"([0-9a-f-]{36})"/.exec(prompt);
   expect(match, '提示詞應要求 AI 回覆本次產卡的識別碼').not.toBeNull();
   return match![1];
@@ -80,6 +87,87 @@ function watchAcceptance(page: Page, status?: number) {
   return page.waitForResponse((response) =>
     new URL(response.url()).pathname.startsWith('/api/cards/') && response.request().method() === 'PUT'
     && (status === undefined || response.status() === status));
+}
+
+const mockModel = 'fixture-multiplication';
+const mockKey = 'sk-fixture-ai-only';
+
+async function startAiService(
+  appOrigin: string,
+  complete: (prompt: string) => unknown,
+  options: { allowOrigin?: (path: string) => boolean; redirectCompletion?: string } = {},
+) {
+  const received: { method: string; path: string; headers: IncomingHttpHeaders; body: string }[] = [];
+  const preflights: string[] = [];
+  const server = createServer(async (request, response) => {
+    const path = request.url!;
+    if (options.allowOrigin?.(path) !== false) {
+      response.setHeader('Access-Control-Allow-Origin', appOrigin);
+      response.setHeader('Access-Control-Allow-Methods', 'GET, POST');
+      response.setHeader('Access-Control-Allow-Headers', 'authorization, content-type');
+    }
+    if (request.method === 'OPTIONS') {
+      preflights.push(path);
+      response.writeHead(204).end();
+      return;
+    }
+    let body = '';
+    for await (const chunk of request.setEncoding('utf8')) body += chunk;
+    received.push({ method: request.method!, path, headers: request.headers, body });
+    response.setHeader('Content-Type', 'application/json');
+    if (request.method === 'GET' && path === '/provider/v1/models') {
+      response.end(JSON.stringify({ data: [{ id: 'fixture-other-model' }, { id: mockModel }] }));
+    } else if (request.method === 'POST' && path === '/provider/v1/chat/completions') {
+      if (options.redirectCompletion) {
+        response.writeHead(307, { Location: options.redirectCompletion }).end();
+        return;
+      }
+      try {
+        const { messages } = JSON.parse(body);
+        response.end(JSON.stringify({ choices: [{ message: { content: await complete(messages[0].content) } }] }));
+      } catch {
+        response.writeHead(500).end();
+      }
+    } else {
+      response.writeHead(404).end();
+    }
+  });
+
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('AI mock did not bind a TCP port');
+  return {
+    url: `http://127.0.0.1:${address.port}/provider/v1`,
+    received,
+    preflights,
+    close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+  };
+}
+
+function watchSettingsSave(page: Page) {
+  return page.waitForResponse((response) => new URL(response.url()).pathname === '/api/ai-settings'
+    && response.request().method() === 'PUT');
+}
+
+async function configureAi(page: Page, url: string) {
+  await page.getByRole('textbox', { name: '服務網址' }).fill(`${url}/`);
+  await page.getByLabel('API 金鑰', { exact: true }).fill(mockKey);
+  await page.getByRole('button', { name: '列出模型' }).click();
+  await page.getByRole('combobox', { name: '模型' }).selectOption(mockModel);
+  const saved = watchSettingsSave(page);
+  await page.getByRole('button', { name: '儲存 AI 設定' }).click();
+  await expect(page.getByRole('button', { name: '送出出題依據並產卡' })).toBeEnabled();
+  return saved;
+}
+
+function aiSettingsD1(command: string) {
+  return execFileSync('wrangler', [
+    'd1', 'execute', 'DB', '--local', '--config', 'tests/harness/wrangler.toml',
+    '--persist-to', process.env.UTOMIND_FIXTURE_STATE!, '--json', '--command', command,
+  ], { encoding: 'utf8', env: { ...process.env, WRANGLER_SEND_METRICS: 'false' } });
 }
 
 test('只從已儲存的完成版本複製更正後的出題依據', async ({ page, context }) => {
@@ -303,3 +391,292 @@ for (const change of ['更新', '刪除'] as const) {
     }
   });
 }
+
+test.describe('API 模式', () => {
+  test.describe.configure({ mode: 'default' });
+  // The fixture is one owner in one D1; each test has a fresh browser data key.
+  test.afterEach(() => { aiSettingsD1('DELETE FROM ai_settings'); });
+
+  test('直連所選服務，擁有者送出後共用候選預覽和編輯', async ({ page, context, baseURL }) => {
+    const appOrigin = new URL(baseURL!).origin;
+    await context.addCookies([{ url: appOrigin, name: 'fixture-ambient-cookie', value: 'never-send-to-ai' }]);
+    const service = await startAiService(appOrigin, (prompt) => cardReply(requestIdFromPrompt(prompt), ['summary']));
+    try {
+      await startNote(page);
+      await expect(page.getByRole('button', { name: 'API 模式' })).toHaveCount(0);
+      await page.getByRole('textbox', { name: '提示題' }).fill('三組四個共有幾個？');
+      const recall = page.getByRole('textbox', { name: '回想作答', exact: true });
+      await recall.fill('3 × 4 = 15');
+      await recall.evaluate((input: HTMLTextAreaElement) => input.setSelectionRange(8, 10));
+      await page.getByRole('button', { name: '標記所選字詞' }).click();
+      await page.getByRole('textbox', { name: '更正文字' }).fill('12');
+      await completeNewVersion(page, '乘法表示等量相加。');
+      await page.getByRole('button', { name: 'API 模式' }).click();
+      expect(service.received).toEqual([]);
+      await configureAi(page, service.url);
+      expect(service.received).toMatchObject([{ method: 'GET', path: '/provider/v1/models' }]);
+
+      const workspaceRequests: Request[] = [];
+      page.on('request', (request) => {
+        if (new URL(request.url()).origin === appOrigin) workspaceRequests.push(request);
+      });
+      await page.getByRole('button', { name: '送出出題依據並產卡' }).click();
+      const candidate = page.getByRole('article', { name: '候選卡片 1' });
+      await expect(candidate).toContainText('三乘四是多少？');
+      await candidate.getByRole('button', { name: '編輯雙面' }).click();
+      await candidate.getByRole('textbox', { name: '背面', exact: true }).fill('答案是十二。');
+      await candidate.getByRole('button', { name: '預覽雙面' }).click();
+      await expect(candidate).toContainText('答案是十二。');
+      await expect(candidate.getByRole('button', { name: '認收' })).toBeEnabled();
+      await candidate.getByRole('button', { name: '略過' }).click();
+      await expect(candidate).toHaveCount(0);
+      const workspaceNetwork = await Promise.all(workspaceRequests.map(async (request) =>
+        `${request.url()}\n${JSON.stringify(await request.allHeaders())}\n${request.postData() ?? ''}`));
+      for (const value of [mockKey, mockModel, '3 × 4 = 12', '答案是十二。', '三乘四是多少？']) {
+        expect(workspaceNetwork.join('\n')).not.toContain(value);
+      }
+      expect(workspaceRequests.every((request) => request.method() === 'GET')).toBe(true);
+
+      expect(service.received).toMatchObject([
+        { method: 'GET', path: '/provider/v1/models', body: '' },
+        { method: 'POST', path: '/provider/v1/chat/completions' },
+      ]);
+      for (const { headers } of service.received) {
+        expect(headers.origin).toBe(appOrigin);
+        expect(headers.authorization).toBe(`Bearer ${mockKey}`);
+        expect(headers.cookie).toBeUndefined();
+        expect(headers.referer).toBeUndefined();
+      }
+      const { model, messages } = JSON.parse(service.received[1].body);
+      expect(model).toBe(mockModel);
+      expect(messages).toMatchObject([{ role: 'user', content: expect.stringContaining('3 × 4 = 12') }]);
+      expect(messages[0].content).toContain('乘法表示等量相加。');
+      expect(messages[0].content).not.toContain('3 × 4 = 15');
+    } finally {
+      await service.close();
+    }
+  });
+
+  test('AI 設定以密文寫入 D1，另一個已解鎖裝置可解密讀回', async ({ page, browser, baseURL }) => {
+    const appOrigin = new URL(baseURL!).origin;
+    const service = await startAiService(appOrigin, () => '不應自動送出產卡請求');
+    const requests: Request[] = [];
+    const watchWorkspace = (request: Request) => {
+      if (new URL(request.url()).origin === appOrigin) requests.push(request);
+    };
+    page.on('request', watchWorkspace);
+    try {
+      const { noteId } = await startCardGeneration(page);
+      await page.getByRole('button', { name: 'API 模式' }).click();
+      const write = await configureAi(page, service.url);
+      expect(write.ok()).toBe(true);
+      const { baseVersion, envelope } = write.request().postDataJSON();
+      expect(baseVersion).toBe(0);
+      expect(Object.keys(envelope).sort()).toEqual(['ciphertext', 'format', 'nonce']);
+      expect(envelope.format).toBe(1);
+      expect(await write.json()).toEqual({ version: 1 });
+
+      const other = await secondDevice(browser, page);
+      let network: string[];
+      try {
+        const device = await other.newPage();
+        device.on('request', watchWorkspace);
+        await openSavedNote(device, noteId);
+        const loaded = device.waitForResponse((response) => new URL(response.url()).pathname === '/api/ai-settings'
+          && response.request().method() === 'GET');
+        await device.getByRole('button', { name: 'API 模式' }).click();
+        await expect(device.getByRole('textbox', { name: '服務網址' })).toHaveValue(service.url);
+        await expect(device.getByLabel('API 金鑰', { exact: true })).toHaveValue(mockKey);
+        await expect(device.getByRole('combobox', { name: '模型' })).toHaveValue(mockModel);
+        const read = await loaded;
+        expect(read.headers()['cache-control']).toBe('no-store');
+        expect(await read.json()).toEqual({ version: 1, envelope });
+        expect(service.received).toMatchObject([{ path: '/provider/v1/models' }]);
+        expect((await other.request.get('/api/ai-settings')).status()).toBe(401);
+        expect((await other.request.put('/api/ai-settings', { data: { baseVersion, envelope } })).status()).toBe(401);
+        network = await Promise.all(requests.map(async (request) =>
+          `${request.url()}\n${JSON.stringify(await request.allHeaders())}\n${request.postData() ?? ''}`));
+      } finally {
+        await other.close();
+      }
+
+      const dump = aiSettingsD1('SELECT * FROM ai_settings');
+      const [{ results: [stored] }] = JSON.parse(dump);
+      expect({ ...stored, envelope: JSON.parse(stored.envelope) }).toEqual({ singleton: 1, version: 1, envelope });
+      const ciphertext = Buffer.from(envelope.ciphertext, 'base64url');
+      const key = Buffer.from(await fixtureKey(page), 'base64');
+      const decipher = createDecipheriv('aes-256-gcm', key, Buffer.from(envelope.nonce, 'base64url'));
+      decipher.setAAD(Buffer.from('UtoMind JSON v1\0ai-settings'));
+      decipher.setAuthTag(ciphertext.subarray(-16));
+      const clear = JSON.parse(Buffer.concat([decipher.update(ciphertext.subarray(0, -16)), decipher.final()]).toString('utf8'));
+      expect(clear).toEqual({ baseUrl: service.url, model: mockModel, apiKey: mockKey });
+
+      const readLog = () => stripVTControlCharacters(readFileSync(process.env.UTOMIND_FIXTURE_LOG!, 'utf8'));
+      await expect.poll(() => ['GET /api/ai-settings 200', 'PUT /api/ai-settings 200']
+        .every((line) => readLog().includes(line))).toBe(true);
+      for (const surface of [network.join('\n'), dump, readLog()]) {
+        for (const secret of [service.url, mockModel, mockKey, key.toString('base64')]) expect(surface).not.toContain(secret);
+      }
+    } finally {
+      await service.close();
+    }
+  });
+
+  test('另一台裝置已更新的 AI 設定不會被舊底稿覆蓋', async ({ page, browser, baseURL }) => {
+    const service = await startAiService(new URL(baseURL!).origin, () => '不應自動送出產卡請求');
+    try {
+      const { noteId } = await startCardGeneration(page);
+      await page.getByRole('button', { name: 'API 模式' }).click();
+      await configureAi(page, service.url);
+      const other = await secondDevice(browser, page);
+      try {
+        const device = await other.newPage();
+        await openSavedNote(device, noteId);
+        await device.getByRole('button', { name: 'API 模式' }).click();
+        const model = device.getByRole('combobox', { name: '模型' });
+        await expect(model).toHaveValue(mockModel);
+
+        await page.getByRole('combobox', { name: '模型' }).selectOption('fixture-other-model');
+        const updated = watchSettingsSave(page);
+        await page.getByRole('button', { name: '儲存 AI 設定' }).click();
+        expect(await (await updated).json()).toEqual({ version: 2 });
+
+        const key = device.getByLabel('API 金鑰', { exact: true });
+        await key.fill('sk-fixture-unsaved-draft');
+        await device.getByRole('button', { name: '列出模型' }).click();
+        await model.selectOption(mockModel);
+        const conflicting = watchSettingsSave(device);
+        await device.getByRole('button', { name: '儲存 AI 設定' }).click();
+        expect((await conflicting).status()).toBe(409);
+        await expect(device.getByRole('alert')).toContainText('另一台裝置已更新 AI 設定');
+        await expect(key).toHaveValue('sk-fixture-unsaved-draft');
+        await device.getByRole('button', { name: '重新讀取設定' }).click();
+        await expect(model).toHaveValue('fixture-other-model');
+        await expect(key).toHaveValue(mockKey);
+      } finally {
+        await other.close();
+      }
+    } finally {
+      await service.close();
+    }
+  });
+
+  test('瀏覽器拒絕跨來源列模型或產卡時，可改用手動模式', async ({ page, baseURL }) => {
+    let blockedPath = '/provider/v1/models';
+    const service = await startAiService(new URL(baseURL!).origin, () => '不應收到被 CORS 擋下的請求', {
+      allowOrigin: (path) => path !== blockedPath,
+    });
+    try {
+      const { rowId } = await startCardGeneration(page);
+      await page.getByRole('button', { name: 'API 模式' }).click();
+      await page.getByRole('textbox', { name: '服務網址' }).fill(service.url);
+      await page.getByLabel('API 金鑰', { exact: true }).fill(mockKey);
+      await page.getByRole('button', { name: '列出模型' }).click();
+      await expect(page.getByRole('alert')).toContainText('跨來源請求（CORS）');
+      expect(service.preflights).toContain(blockedPath);
+      expect(service.received).toEqual([]);
+
+      blockedPath = '/provider/v1/chat/completions';
+      await configureAi(page, service.url);
+      await page.getByRole('button', { name: '送出出題依據並產卡' }).click();
+      await expect(page.getByRole('alert')).toContainText('跨來源請求（CORS）');
+      expect(service.preflights).toContain(blockedPath);
+      expect(service.received).toMatchObject([{ path: '/provider/v1/models' }]);
+      await expect(page.getByRole('article', { name: '候選卡片 1' })).toHaveCount(0);
+
+      await page.getByRole('button', { name: '手動模式' }).click();
+      await expect(page.getByLabel('API 金鑰', { exact: true })).toHaveCount(0);
+      await page.getByRole('button', { name: '產生純文字提示詞' }).click();
+      await expect(page.getByRole('textbox', { name: '純文字提示詞' })).toHaveValue(/3 × 4 = 12/);
+      await evaluateReply(page, cardReply(await promptRequestId(page), [rowId]));
+      await expect(page.getByRole('article', { name: '候選卡片 1' })).toBeVisible();
+    } finally {
+      await service.close();
+    }
+  });
+
+  test('本 App 及轉址的目的地不會收到服務金鑰或出題依據', async ({ page, baseURL }) => {
+    const app = new URL(baseURL!);
+    const target = await startAiService(app.origin, () => '不應收到轉址請求');
+    const service = await startAiService(app.origin, () => '', { redirectCompletion: `${target.url}/chat/completions` });
+    try {
+      await startCardGeneration(page);
+      await page.getByRole('button', { name: 'API 模式' }).click();
+      const attemptedModels: string[] = [];
+      page.on('request', (request) => {
+        if (new URL(request.url()).pathname.endsWith('/models')) attemptedModels.push(request.url());
+      });
+      const url = page.getByRole('textbox', { name: '服務網址' });
+      await page.getByLabel('API 金鑰', { exact: true }).fill(mockKey);
+      for (const appUrl of [`${app.origin}/api`, `http://localhost.:${app.port}/api`]) {
+        await url.fill(appUrl);
+        await page.getByRole('button', { name: '列出模型' }).click();
+        await expect(page.getByRole('alert')).toContainText('AI 服務網址不能指向本 App');
+      }
+      expect(attemptedModels).toEqual([]);
+
+      await configureAi(page, service.url);
+      await page.getByRole('button', { name: '送出出題依據並產卡' }).click();
+      await expect(page.getByRole('alert')).toContainText('要求轉址');
+      expect(service.received).toMatchObject([{ method: 'GET' }, { method: 'POST' }]);
+      expect(target.preflights).toEqual([]);
+      expect(target.received).toEqual([]);
+    } finally {
+      await Promise.all([service.close(), target.close()]);
+    }
+  });
+
+  test('API 回覆格式錯誤、提示詞識別碼或來源引用不符時不建立候選', async ({ page, baseURL }) => {
+    const replies = [
+      () => null,
+      () => '不是卡片 JSON',
+      () => cardReply('舊提示詞識別碼', ['summary']),
+      (prompt: string) => cardReply(requestIdFromPrompt(prompt), ['不存在的來源']),
+    ];
+    let nextReply = 0;
+    const service = await startAiService(new URL(baseURL!).origin, (prompt) => replies[nextReply++](prompt));
+    try {
+      await startCardGeneration(page);
+      await page.getByRole('button', { name: 'API 模式' }).click();
+      await configureAi(page, service.url);
+      for (const [index] of replies.entries()) {
+        await page.getByRole('button', { name: '送出出題依據並產卡' }).click();
+        await expect(page.getByRole('alert')).toContainText('AI 回覆的格式或來源引用不符合要求');
+        await expect(page.getByRole('article', { name: '候選卡片 1' })).toHaveCount(0);
+        expect(nextReply).toBe(index + 1);
+      }
+    } finally {
+      await service.close();
+    }
+  });
+
+  test('另一台裝置重新完成來源後，拒絕舊版本遲到的 API 回覆', async ({ page, browser, baseURL }) => {
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => { release = resolve; });
+    const service = await startAiService(new URL(baseURL!).origin, async (prompt) => {
+      await pending;
+      return cardReply(requestIdFromPrompt(prompt), ['summary']);
+    });
+    try {
+      const { noteId } = await startCardGeneration(page);
+      await page.getByRole('button', { name: 'API 模式' }).click();
+      await configureAi(page, service.url);
+      const other = await secondDevice(browser, page);
+      try {
+        const device = await other.newPage();
+        await openSavedNote(device, noteId);
+        await page.getByRole('button', { name: '送出出題依據並產卡' }).click();
+        await expect.poll(() => service.received.some(({ method }) => method === 'POST')).toBe(true);
+        await completeNewVersion(device, '另一台裝置已修訂小結。');
+        release();
+        await expect(page.getByRole('alert')).toContainText('請使用最新完成版本重新送出 API 產卡');
+        await expect(page.getByRole('article', { name: '候選卡片 1' })).toHaveCount(0);
+      } finally {
+        await other.close();
+      }
+    } finally {
+      release();
+      await service.close();
+    }
+  });
+});

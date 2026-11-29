@@ -1,3 +1,4 @@
+mod ai_settings;
 mod cards;
 mod http;
 mod notes;
@@ -15,6 +16,9 @@ pub async fn serve_workspace(
     owner: Option<VerifiedOwner>,
 ) -> Result<Response> {
     let result = match owner {
+        Some(owner) if request.path() == ai_settings::PATH => {
+            ai_settings::route(request, env, owner).await
+        }
         Some(owner) if cards::matches(&request.path()) => cards::route(request, env, owner).await,
         Some(owner) => notes::route(request, env, owner).await,
         None => Err(Problem::Unauthorized),
