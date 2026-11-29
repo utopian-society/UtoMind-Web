@@ -3,16 +3,20 @@
   import CardEditor from './CardEditor.svelte';
   import { hasCardContent, type CardDocument } from './lib/card-content';
 
-  let { initial, saving, onsave, oncancel, submitLabel = '儲存卡片' }: {
+  let {
+    initial, saving, onsave, oncancel, submitLabel = '儲存卡片', cancelLabel = '取消編輯', submitDisabled = false,
+  }: {
     initial: CardDocument;
     saving: boolean;
     onsave: (document: CardDocument, resetProgress: boolean) => void;
     oncancel: () => void;
     submitLabel?: string;
+    cancelLabel?: string;
+    submitDisabled?: boolean;
   } = $props();
   let draft = $state.raw(untrack(() => initial));
   let progress = $state<'keep' | 'reset'>('keep');
-  const canSave = $derived(hasCardContent(draft.front) && hasCardContent(draft.back));
+  const canSave = $derived(!submitDisabled && hasCardContent(draft.front) && hasCardContent(draft.back));
 
   function submit(event: SubmitEvent) {
     event.preventDefault();
@@ -29,7 +33,7 @@
       <label><input type="radio" name="review-progress" value="reset" bind:group={progress} /> 重設複習進度</label>
     </fieldset>
     <div class="actions">
-      <button type="button" class="secondary-button" onclick={oncancel}>取消編輯</button>
+      <button type="button" class="secondary-button" onclick={oncancel}>{cancelLabel}</button>
       <button type="submit" class="primary-button" disabled={!canSave}>{submitLabel}</button>
     </div>
   </fieldset>

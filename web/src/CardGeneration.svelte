@@ -1,29 +1,40 @@
 <script lang="ts">
-  import { onDestroy } from 'svelte';
+  import { onDestroy, untrack } from 'svelte';
   import AiConnectionSettings from './AiConnectionSettings.svelte';
   import CardEditor from './CardEditor.svelte';
+  import SavedCardEditor from './SavedCardEditor.svelte';
   import type { AiSettingsRepository } from './lib/ai-settings';
-  import { hasCardContent, type CardSides } from './lib/card-content';
+  import { hasCardContent, type CardDocument, type CardSides } from './lib/card-content';
   import {
     buildCardDocument, commitWithCardSource, evaluateCardReply, formatCardPrompt, InvalidCardReplyError,
-    loadCardSource, StaleCardSourceError, type CardDraft, type CardSource,
+    loadCardRewriteSource, loadCardSource, StaleCardSourceError, type CardDraft, type CardSource,
   } from './lib/card-generation';
-  import { CardAlreadyExistsError, NotebookChangedError, type CardRepository } from './lib/cards';
+  import { CardAlreadyExistsError, CardChangedError, NotebookChangedError, type CardRepository, type SavedCard } from './lib/cards';
   import type { NoteRepository } from './lib/notes';
   import { AiServiceError, InvalidAiResponseError, requestAiCompletion, type AiSettings } from './lib/openai-client';
 
-  let { notes, cards, aiSettings, noteId }: {
+  type Rewrite = Readonly<{
+    card: SavedCard;
+    source: CardSource;
+    onadopt: (card: SavedCard) => Promise<void>;
+    oncancel: () => void;
+  }>;
+  let { notes, cards, aiSettings, target }: {
     notes: NoteRepository;
     cards: CardRepository;
     aiSettings?: AiSettingsRepository;
-    noteId: string;
+    target: { noteId: string } | Rewrite;
   } = $props();
   type Candidate = CardDraft & Readonly<{ id: string }>;
+  const rewrite = $derived('card' in target ? target : null);
   let apiMode = $state(false);
-  let source = $state.raw<CardSource | null>(null);
+  let source = $state.raw<CardSource | null>(untrack(() => rewrite?.source ?? null));
   const prompt = $derived(source ? formatCardPrompt(source) : '');
+  const heading = $derived(rewrite ? 'AI 建議改寫' : '產生候選卡片');
   let reply = $state('');
   let candidates = $state.raw<Candidate[]>([]);
+  let replacement = $state.raw<CardDocument | null>(null);
+  let sourceStale = $state(false);
   let busy = $state(false);
   let notice = $state('');
   let error = $state('');
@@ -32,11 +43,18 @@
 
   function clearSource() {
     source = null;
+    sourceStale = false;
     reply = '';
     candidates = [];
+    replacement = null;
   }
 
   function staleSource() {
+    if (rewrite) {
+      sourceStale = true;
+      error = '來源筆記已變更、刪除或不再是已完成版本。請使用最新完成版本重新取得改寫建議。';
+      return;
+    }
     clearSource();
     error = apiMode
       ? '來源筆記已變更、刪除或不再是已完成版本。請使用最新完成版本重新送出 API 產卡。'
@@ -53,9 +71,13 @@
 
   async function readCompleteSource() {
     try {
-      return await loadCardSource(notes, noteId);
+      return 'card' in target
+        ? await loadCardRewriteSource(notes, target.card.document.source)
+        : await loadCardSource(notes, target.noteId);
     } catch {
-      error = '無法讀取已完成的來源筆記。請確認最新版本已儲存並完成。';
+      error = rewrite
+        ? '無法讀取改寫的來源。請確認來源已完成且卡片仍有更新提醒。'
+        : '無法讀取已完成的來源筆記。請確認最新版本已儲存並完成。';
       return null;
     }
   }
@@ -75,6 +97,13 @@
   async function preview(current: CardSource, text: string) {
     const drafts = await evaluateCardReply(notes, current, text);
     if (lifetime.signal.aborted) return;
+    if (rewrite) {
+      const document = drafts[0] ? await buildCardDocument(drafts[0], current) : null;
+      if (lifetime.signal.aborted) return;
+      replacement = document;
+      if (!replacement) notice = '回覆未提出改寫建議。';
+      return;
+    }
     candidates = drafts.map((draft) => ({ ...draft, id: crypto.randomUUID() }));
     if (candidates.length === 0) notice = '回覆未提出候選卡片。';
   }
@@ -100,7 +129,7 @@
       const current = await readCompleteSource();
       if (!current || lifetime.signal.aborted) return;
       source = current;
-      notice = '正在向所選 AI 服務請求候選卡片…';
+      notice = rewrite ? '正在向所選 AI 服務請求改寫建議…' : '正在向所選 AI 服務請求候選卡片…';
       const text = await requestAiCompletion(settings, formatCardPrompt(current), lifetime.signal);
       notice = '';
       await preview(current, text);
@@ -122,9 +151,10 @@
   }
 
   async function evaluate() {
-    if (!source || busy) return;
+    if (!source || busy || sourceStale) return;
     busy = true;
     candidates = [];
+    replacement = null;
     notice = '';
     error = '';
     try {
@@ -167,12 +197,34 @@
       busy = false;
     }
   }
+
+  async function adopt(document: CardDocument, resetProgress: boolean) {
+    if (!rewrite || !source || busy || sourceStale) return;
+    const { card, onadopt } = rewrite;
+    busy = true;
+    notice = '';
+    error = '';
+    try {
+      const metadata = await commitWithCardSource(notes, source, (notebookGeneration) => cards.update(card, document, {
+        notebookGeneration,
+        resetScheduleVersion: resetProgress ? card.scheduleVersion : undefined,
+      }));
+      await onadopt({ ...metadata, document });
+    } catch (failure) {
+      if (failure instanceof StaleCardSourceError) staleSource();
+      else if (failure instanceof NotebookChangedError) error = '筆記正在更新，請重試採用。';
+      else if (failure instanceof CardChangedError) error = '卡片內容或複習進度已有新版本，建議仍在此頁。可放棄改寫後重新整理卡庫。';
+      else error = '無法確認是否已採用改寫。請重試，或放棄後重新整理卡庫。';
+    } finally {
+      busy = false;
+    }
+  }
 </script>
 
-<section aria-label="產生候選卡片">
-  <h2>產生候選卡片</h2>
+<section aria-label={heading}>
+  <h2>{heading}</h2>
   {#if aiSettings}
-    <div class="modes" role="group" aria-label="產卡方式">
+    <div class="modes" role="group" aria-label={rewrite ? '改寫方式' : '產卡方式'}>
       <button type="button" class="secondary-button" aria-pressed={!apiMode} onclick={() => switchMode(false)} disabled={busy}>手動模式</button>
       <button type="button" class="secondary-button" aria-pressed={apiMode} onclick={() => switchMode(true)} disabled={busy}>API 模式</button>
     </div>
@@ -181,7 +233,9 @@
     <p>按下送出後，瀏覽器會將這份已完成筆記的出題依據送到你設定的 AI 服務和模型。</p>
     <AiConnectionSettings repository={aiSettings} disabled={busy}>
       {#snippet children(settings)}
-        <button type="button" class="primary-button" onclick={() => generateWithApi(settings)} disabled={busy || !settings}>送出出題依據並產卡</button>
+        <button type="button" class="primary-button" onclick={() => generateWithApi(settings)} disabled={busy || !settings}>
+          {rewrite ? '送出出題依據並請 AI 改寫' : '送出出題依據並產卡'}
+        </button>
       {/snippet}
     </AiConnectionSettings>
   {:else}
@@ -192,16 +246,34 @@
         純文字提示詞
         <textarea readonly value={prompt} rows="8"></textarea>
       </label>
-      <button type="button" class="secondary-button" onclick={copyPrompt} disabled={busy}>複製提示詞</button>
+      <button type="button" class="secondary-button" onclick={copyPrompt} disabled={busy || sourceStale}>複製提示詞</button>
       <label>
         AI 回覆
-        <textarea bind:value={reply} rows="6" disabled={busy}></textarea>
+        <textarea bind:value={reply} rows="6" disabled={busy} readonly={sourceStale}></textarea>
       </label>
-      <button type="button" class="secondary-button" onclick={evaluate} disabled={busy || !reply.trim()}>驗證 AI 回覆</button>
+      <button type="button" class="secondary-button" onclick={evaluate} disabled={busy || sourceStale || !reply.trim()}>驗證 AI 回覆</button>
     {/if}
   {/if}
   {#if error}<p role="alert">{error}</p>{/if}
   {#if notice}<p aria-live="polite">{notice}</p>{/if}
+  {#if rewrite}
+    {#if replacement}
+      <article aria-label="改寫建議">
+        <h3>改寫建議</h3>
+        <SavedCardEditor
+          initial={replacement}
+          saving={busy}
+          onsave={adopt}
+          oncancel={rewrite.oncancel}
+          submitLabel="採用改寫"
+          cancelLabel="放棄改寫"
+          submitDisabled={sourceStale}
+        />
+      </article>
+    {:else}
+      <button type="button" class="secondary-button" onclick={rewrite.oncancel}>放棄改寫</button>
+    {/if}
+  {/if}
   {#each candidates as candidate, index (candidate.id)}
     <article aria-label={`候選卡片 ${index + 1}`}>
       <h3>候選卡片 {index + 1}</h3>

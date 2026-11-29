@@ -1,13 +1,18 @@
-import { fingerprintCardReference, MISSING_REFERENCE_FINGERPRINT, type CardDocument } from './card-content';
+import { fingerprintCardReference, MISSING_REFERENCE_FINGERPRINT, type CardDocument, type CardReference } from './card-content';
 import type { SavedCard } from './cards';
-import { getComparableQuestionContent } from './cornell-review';
+import { getComparableQuestionContent, type ComparableQuestionContent } from './cornell-review';
 import type { NotebookSnapshot, NoteRepository } from './notes';
 
 async function loadEvidence(snapshot: NotebookSnapshot | null, noteId: string) {
   if (!snapshot) return 'unavailable';
   try {
     const note = await snapshot.load(noteId);
-    return note ? getComparableQuestionContent(note.document) : 'deleted';
+    if (!note) return 'deleted';
+    return {
+      content: getComparableQuestionContent(note.document),
+      // Snapshot loading verifies the confirmation against the saved content.
+      complete: note.document.confirmation !== null,
+    };
   } catch {
     return 'unavailable';
   }
@@ -15,8 +20,20 @@ async function loadEvidence(snapshot: NotebookSnapshot | null, noteId: string) {
 
 export type CardSourceCheck = Readonly<{ card: SavedCard }> & (
   | Readonly<{ status: 'current' | 'unavailable' }>
-  | Readonly<{ status: 'changed' | 'deleted'; acknowledgedDocument: CardDocument }>
+  | Readonly<{ status: 'changed' | 'deleted'; acknowledgedDocument: CardDocument; canRewrite: boolean }>
 );
+
+export async function changedCardReferences(
+  evidence: ComparableQuestionContent | null,
+  references: readonly CardReference[],
+): Promise<readonly CardReference[] | null> {
+  const checked = await Promise.all(references.map(async (reference) => {
+    const current = evidence ? await fingerprintCardReference(evidence, reference.id) : null;
+    const fingerprint = current ?? MISSING_REFERENCE_FINGERPRINT;
+    return fingerprint === reference.fingerprint ? reference : { id: reference.id, fingerprint };
+  }));
+  return checked.every((reference, index) => reference === references[index]) ? null : checked;
+}
 
 export async function checkCardSources(
   notes: Pick<NoteRepository, 'snapshot'>,
@@ -34,16 +51,13 @@ export async function checkCardSources(
     const evidence = await source;
     if (evidence === 'unavailable') return { card, status: 'unavailable' };
 
-    const checked = await Promise.all(references.map(async (reference) => {
-      const current = evidence === 'deleted' ? null : await fingerprintCardReference(evidence, reference.id);
-      const fingerprint = current ?? MISSING_REFERENCE_FINGERPRINT;
-      return fingerprint === reference.fingerprint ? reference : { id: reference.id, fingerprint };
-    }));
-    if (checked.every((reference, index) => reference === references[index])) return { card, status: 'current' };
+    const checked = await changedCardReferences(evidence === 'deleted' ? null : evidence.content, references);
+    if (!checked) return { card, status: 'current' };
     return {
       card,
       status: evidence === 'deleted' ? 'deleted' : 'changed',
       acknowledgedDocument: { ...card.document, source: { ...card.document.source, references: checked } },
+      canRewrite: evidence !== 'deleted' && evidence.complete,
     };
   }));
 }
