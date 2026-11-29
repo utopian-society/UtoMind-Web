@@ -2,12 +2,18 @@ import { execFileSync } from 'node:child_process';
 import { createDecipheriv, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { stripVTControlCharacters } from 'node:util';
-import { expect, test, type Request } from '@playwright/test';
+import { expect, test, type Request, type Response } from '@playwright/test';
 import fixture from '../harness/fixture.json' with { type: 'json' };
 
-test('加密往返的 Worker 請求、D1 與日誌沒有筆記或資料金鑰明文', async ({ page }) => {
+test('公式、清單與表格可加密儲存、重開並再編輯，明文留在瀏覽器', async ({ page }) => {
   const requests: Request[] = [];
+  const writes: Response[] = [];
   page.on('request', (request) => requests.push(request));
+  page.on('response', (response) => {
+    if (response.url().includes('/api/notes/') && response.request().method() === 'PUT' && response.ok()) {
+      writes.push(response);
+    }
+  });
 
   await page.goto('/');
   await page.getByRole('button', { name: /知識學習/ }).click();
@@ -17,16 +23,75 @@ test('加密往返的 Worker 請求、D1 與日誌沒有筆記或資料金鑰明
   const cue = `提示題 ${marker}-cue`;
   const recall = `回想作答 ${marker}-recall`;
   const summary = `全篇小結 ${marker}-summary`;
-  const saving = page.waitForResponse((response) =>
-    response.url().includes('/api/notes/') && response.request().method() === 'PUT' && response.ok(),
-  );
+  const latex = String.raw`\frac{21}{34}`;
+  const editedLatex = String.raw`\frac{34}{55}`;
+  const listItem = `先做等量拆分 ${marker}-list`;
+  const secondItem = '<em>逐項相加</em>';
+  const editedItem = '拆分後逐項相加';
+  const tableLabel = `比例 ${marker}-table`;
+  const tableText = '部分與整體';
+  const editedCell = '整體比：21／34';
+  const saved = page.getByRole('status');
   await page.getByRole('textbox', { name: '提示題' }).fill(cue);
   await page.getByRole('textbox', { name: '回想作答' }).fill(recall);
+  const toolbar = page.getByRole('group', { name: '內容工具列' });
+  await toolbar.getByRole('button', { name: '插入 LaTeX' }).click();
+  const formula = page.getByRole('textbox', { name: '回想作答 · LaTeX 2' });
+  const preview = page.locator('[data-content-formula]');
+  const fraction = preview.locator('math mfrac');
+  await expect(formula).toBeFocused();
+  await formula.fill(String.raw`\htmlClass{fixture-formula-class}{x}`);
+  await expect(preview).toContainText('\htmlClass');
+  await expect(preview.locator('.fixture-formula-class')).toHaveCount(0);
+  await formula.fill(latex);
+  await expect(fraction).toHaveText('2134');
+  await toolbar.getByRole('button', { name: '插入清單' }).click();
+  const list = page.getByRole('list', { name: '回想作答 · 清單 3' });
+  const firstEntry = list.getByRole('textbox', { name: '清單項目 1' });
+  const secondEntry = list.getByRole('textbox', { name: '清單項目 2' });
+  await expect(firstEntry).toBeFocused();
+  await firstEntry.fill(listItem);
+  await page.getByRole('button', { name: '新增清單項目' }).click();
+  await secondEntry.fill(secondItem);
+  await toolbar.getByRole('button', { name: '插入表格' }).click();
+  const table = page.getByRole('table', { name: '回想作答 · 表格 4' });
+  const topCell = table.getByRole('textbox', { name: '第 1 列第 1 欄' });
+  const bottomCell = table.getByRole('textbox', { name: '第 3 列第 3 欄' });
+  await expect(topCell).toBeFocused();
+  await topCell.fill(tableLabel);
+  await page.getByRole('button', { name: '新增表格列' }).click();
+  await page.getByRole('button', { name: '新增表格欄' }).click();
+  await bottomCell.fill(tableText);
+  const textIds = await Promise.all([secondEntry, bottomCell].map((entry) => entry.getAttribute('data-content-text-id')));
+  expect(textIds.every(Boolean)).toBe(true);
   await page.getByRole('textbox', { name: '全篇小結' }).fill(summary);
-  await expect(page.getByRole('status')).toHaveText('已儲存 · 版本 1');
+  await expect(saved).toHaveText(/^已儲存 · 版本 \d+$/);
 
-  const write = await saving;
+  const first = await writes.at(-1)!.json();
+  const back = page.getByRole('button', { name: /返回筆記列表/ });
+  const open = page.getByRole('button', { name: `開啟 Cornell 筆記 ${first.id.slice(0, 8)}` });
+  await back.click();
+  await open.click();
+  await expect(formula).toHaveValue(latex);
+  await expect(fraction).toHaveText('2134');
+  await expect(list.getByRole('listitem')).toHaveCount(2);
+  await expect(firstEntry).toHaveValue(listItem);
+  await expect(secondEntry).toHaveValue(secondItem);
+  await expect(list.locator('em')).toHaveCount(0);
+  await expect(table.getByRole('row')).toHaveCount(3);
+  await expect(table.getByRole('cell')).toHaveCount(9);
+  await expect(topCell).toHaveValue(tableLabel);
+  await expect(bottomCell).toHaveValue(tableText);
+  await formula.fill(editedLatex);
+  await secondEntry.fill(editedItem);
+  await bottomCell.fill(editedCell);
+  await expect(saved).not.toHaveText(`已儲存 · 版本 ${first.version}`);
+  await expect(saved).toHaveText(/^已儲存 · 版本 \d+$/);
+
+  const write = writes.at(-1)!;
   const { id, version } = await write.json();
+  expect(id).toBe(first.id);
+  expect(version).toBeGreaterThan(first.version);
   const envelope = write.request().postDataJSON();
   expect(Object.keys(envelope).sort()).toEqual(['ciphertext', 'format', 'nonce']);
   expect(envelope.format).toBe(1);
@@ -41,10 +106,33 @@ test('加密往返的 Worker 請求、D1 與日誌沒有筆記或資料金鑰明
   decipher.setAAD(Buffer.from(`UtoMind JSON v1\0cornell-note:${id}`));
   decipher.setAuthTag(cipherBytes.subarray(-16));
   const document = JSON.parse(Buffer.concat([decipher.update(cipherBytes.subarray(0, -16)), decipher.final()]).toString('utf8'));
-  expect(document).toMatchObject({ schemaVersion: 1, rows: [{ cue, recall }], summary });
+  expect(document).toMatchObject({
+    schemaVersion: 2,
+    rows: [{
+      cue: [{ type: 'paragraph', text: cue }],
+      recall: [
+        { type: 'paragraph', text: recall },
+        { type: 'formula', latex: editedLatex },
+        { type: 'list', items: [{ text: listItem }, { id: textIds[0], text: editedItem }] },
+        { type: 'table', rows: [
+          [{ text: tableLabel }, { text: '' }, { text: '' }],
+          [{ text: '' }, { text: '' }, { text: '' }],
+          [{ text: '' }, { text: '' }, { id: textIds[1], text: editedCell }],
+        ] },
+      ],
+    }],
+    summary: [{ type: 'paragraph', text: summary }],
+  });
 
-  await page.getByRole('button', { name: /返回筆記列表/ }).click();
-  await page.getByRole('button', { name: `開啟 Cornell 筆記 ${id.slice(0, 8)}` }).click();
+  await back.click();
+  await open.click();
+  await expect(formula).toHaveValue(editedLatex);
+  await expect(fraction).toHaveText('3455');
+  await expect(firstEntry).toHaveValue(listItem);
+  await expect(secondEntry).toHaveValue(editedItem);
+  await expect(secondEntry).toHaveAttribute('data-content-text-id', textIds[0]!);
+  await expect(bottomCell).toHaveValue(editedCell);
+  await expect(bottomCell).toHaveAttribute('data-content-text-id', textIds[1]!);
   await expect(page.getByRole('textbox', { name: '全篇小結' })).toHaveValue(summary);
 
   // D1 and log inspection verify a required privacy property of the live local Worker.
@@ -65,7 +153,7 @@ test('加密往返的 Worker 請求、D1 與日誌沒有筆記或資料金鑰明
     Buffer.from(`${request.url()}\n${JSON.stringify(await request.allHeaders())}\n`),
     request.postDataBuffer() ?? Buffer.alloc(0),
   ])));
-  const needles = [marker, key, key.toString('base64'), key.toString('base64url'), key.toString('hex'), JSON.stringify([...key])];
+  const needles = [marker, latex, editedLatex, key, key.toString('base64'), key.toString('base64url'), key.toString('hex'), JSON.stringify([...key])];
   for (const [surface, bytes] of Object.entries({ network: Buffer.concat(network), d1: Buffer.from(dump), logs: Buffer.from(readLog()) })) {
     const found = needles.some((needle) => bytes.includes(needle));
     expect(found, `${surface} 不應含筆記或資料金鑰`).toBe(false);

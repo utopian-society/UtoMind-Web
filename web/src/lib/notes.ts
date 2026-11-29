@@ -71,7 +71,7 @@ export function createNoteRepository(
 
     async save(id, document) {
       const path = notePath(id);
-      const envelope = await encryptJson(dataKey, `cornell-note:${id}`, document);
+      const envelope = await encryptJson(dataKey, `cornell-note:${id}`, readCornellNote(document));
       const version = readVersion(await readJson(path, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },

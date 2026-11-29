@@ -13,6 +13,9 @@
     "test:install": "PLAYWRIGHT_BROWSERS_PATH=$PWD/.artifacts/playwright playwright install --only-shell chromium",
     "test": "PLAYWRIGHT_BROWSERS_PATH=$PWD/.artifacts/playwright playwright test"
   },
+  "dependencies": {
+    "katex": "^0.19.1"
+  },
   "devDependencies": {
     "@playwright/test": "^1.65.1",
     "@sveltejs/vite-plugin-svelte": "^7.3.2",
