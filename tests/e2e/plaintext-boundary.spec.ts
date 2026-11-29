@@ -92,7 +92,8 @@ test('公式、清單與表格可加密儲存、重開並再編輯，明文留�
   const { id, version } = await write.json();
   expect(id).toBe(first.id);
   expect(version).toBeGreaterThan(first.version);
-  const envelope = write.request().postDataJSON();
+  const { searchIndex, ...envelope } = write.request().postDataJSON();
+  expect(searchIndex).toMatch(/^[0-9a-f]{4096}$/);
   expect(Object.keys(envelope).sort()).toEqual(['ciphertext', 'format', 'nonce']);
   expect(envelope.format).toBe(1);
 
@@ -135,27 +136,45 @@ test('公式、清單與表格可加密儲存、重開並再編輯，明文留�
   await expect(bottomCell).toHaveAttribute('data-content-text-id', textIds[1]!);
   await expect(page.getByRole('textbox', { name: '全篇小結' })).toHaveValue(summary);
 
+  await back.click();
+  const query = marker.toUpperCase();
+  const searched = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/notes/search');
+  await page.getByRole('searchbox', { name: '搜尋 Cornell 筆記' }).fill(query);
+  await page.getByRole('button', { name: '搜尋', exact: true }).click();
+  const searchResponse = await searched;
+  expect(searchResponse.ok()).toBe(true);
+  expect(searchResponse.headers()['cache-control']).toBe('no-store');
+  const searchData = searchResponse.request().postDataJSON();
+  expect(searchData).toEqual({ positions: expect.any(Array) });
+  expect(searchData.positions.length).toBeGreaterThan(0);
+  expect(searchData.positions.every(Number.isInteger)).toBe(true);
+  expect((await searchResponse.json()).notes).toContainEqual({ id, version, envelope });
+  await expect(open).toBeVisible();
+
   // D1 and log inspection verify a required privacy property of the live local Worker.
   const dump = execFileSync('wrangler', [
     'd1', 'execute', 'DB', '--local', '--config', 'tests/harness/wrangler.toml',
     '--persist-to', process.env.UTOMIND_FIXTURE_STATE!, '--json', '--command', 'SELECT * FROM notes',
   ], { encoding: 'utf8', env: { ...process.env, WRANGLER_SEND_METRICS: 'false' } });
-  const rows: { id: string; version: number; envelope: string }[] = JSON.parse(dump)[0].results;
+  const rows: { id: string; version: number; envelope: string; search_index: string }[] = JSON.parse(dump)[0].results;
   const stored = rows.find((row) => row.id === id);
   expect(stored?.version).toBe(version);
   expect(JSON.parse(stored!.envelope)).toEqual(envelope);
+  expect(stored!.search_index).toBe(searchIndex);
 
   const readLog = () => stripVTControlCharacters(readFileSync(process.env.UTOMIND_FIXTURE_LOG!, 'utf8'));
   const path = `/api/notes/${id}`;
-  await expect.poll(() => ['GET', 'PUT'].every((method) => readLog().includes(`${method} ${path} 200`))).toBe(true);
+  await expect.poll(() => [`GET ${path} 200`, `PUT ${path} 200`, 'POST /api/notes/search 200']
+    .every((line) => readLog().includes(line))).toBe(true);
+  expect(readLog()).not.toContain(JSON.stringify(searchData));
 
   const network = await Promise.all(requests.map(async (request) => Buffer.concat([
     Buffer.from(`${request.url()}\n${JSON.stringify(await request.allHeaders())}\n`),
     request.postDataBuffer() ?? Buffer.alloc(0),
   ])));
-  const needles = [marker, latex, editedLatex, key, key.toString('base64'), key.toString('base64url'), key.toString('hex'), JSON.stringify([...key])];
+  const needles = [marker, query, latex, editedLatex, key, key.toString('base64'), key.toString('base64url'), key.toString('hex'), JSON.stringify([...key])];
   for (const [surface, bytes] of Object.entries({ network: Buffer.concat(network), d1: Buffer.from(dump), logs: Buffer.from(readLog()) })) {
     const found = needles.some((needle) => bytes.includes(needle));
-    expect(found, `${surface} 不應含筆記或資料金鑰`).toBe(false);
+    expect(found, `${surface} 不應含筆記、搜尋詞或資料金鑰`).toBe(false);
   }
 });

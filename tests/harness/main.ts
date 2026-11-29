@@ -1,5 +1,6 @@
 import { mount } from 'svelte';
 import App from '../../web/src/App.svelte';
+import { importContentKeys } from '../../web/src/lib/content-crypto';
 import { createNoteRepository } from '../../web/src/lib/notes';
 import fixture from './fixture.json';
 
@@ -15,8 +16,8 @@ function fixtureKeyBytes(): Uint8Array<ArrayBuffer> {
 
 const target = document.getElementById('app')!;
 if (location.protocol === 'http:' && ['127.0.0.1', 'localhost'].includes(location.hostname)) {
-  const key = await crypto.subtle.importKey('raw', fixtureKeyBytes(), 'AES-GCM', false, ['encrypt', 'decrypt']);
-  const notes = createNoteRepository(key, (path, init) => {
+  const keys = await importContentKeys(fixtureKeyBytes());
+  const notes = createNoteRepository(keys, (path, init) => {
     const headers = new Headers(init.headers);
     headers.set('Authorization', `Bearer ${fixture.token}`);
     return fetch(path, { ...init, headers });

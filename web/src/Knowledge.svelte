@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import NoteEditor from './NoteEditor.svelte';
   import { newCornellNote, type CornellNote } from './lib/cornell';
+  import { canSearchNotes } from './lib/note-search';
   import type { NoteRepository, NoteVersion } from './lib/notes';
 
   let { notes, onhome }: { notes: NoteRepository; onhome: () => void } = $props();
@@ -10,20 +11,40 @@
   let openingId = $state<string | null>(null);
   let error = $state('');
   let active = $state.raw<{ id: string; version: number | null; document: CornellNote } | null>(null);
+  let searchText = $state('');
+  let submittedQuery = $state<string | null>(null);
+  let listRequest = 0;
 
   async function refreshList() {
+    const request = ++listRequest;
+    const query = submittedQuery;
     loadingList = true;
+    savedNotes = [];
     error = '';
     try {
-      savedNotes = await notes.list();
+      const found = query === null ? await notes.list() : await notes.search(query);
+      if (request === listRequest) savedNotes = found;
     } catch {
-      error = '無法讀取筆記列表。';
+      if (request === listRequest) error = query === null ? '無法讀取筆記列表。' : '無法搜尋筆記。';
     } finally {
-      loadingList = false;
+      if (request === listRequest) loadingList = false;
     }
   }
 
   onMount(() => { void refreshList(); });
+
+  function searchNotes(event: SubmitEvent) {
+    event.preventDefault();
+    if (!canSearchNotes(searchText) || openingId !== null) return;
+    submittedQuery = searchText;
+    void refreshList();
+  }
+
+  function showAllNotes() {
+    searchText = '';
+    submittedQuery = null;
+    void refreshList();
+  }
 
   async function openNote(id: string) {
     openingId = id;
@@ -59,13 +80,26 @@
     <button type="button" class="primary-button" onclick={createNote} disabled={openingId !== null}>建立 Cornell 筆記</button>
   </header>
 
+  <form class="search-form" role="search" onsubmit={searchNotes}>
+    <label for="note-search">搜尋 Cornell 筆記</label>
+    <div>
+      <input id="note-search" type="search" bind:value={searchText} placeholder="輸入至少兩個字元" autocomplete="off" spellcheck="false" />
+      <button type="submit" class="primary-button" disabled={!canSearchNotes(searchText) || openingId !== null}>搜尋</button>
+      {#if submittedQuery !== null}
+        <button type="button" class="secondary-button" onclick={showAllNotes} disabled={openingId !== null}>顯示全部筆記</button>
+      {/if}
+    </div>
+  </form>
+
   {#if loadingList}
-    <p role="status">讀取筆記列表中…</p>
+    <p role="status">{submittedQuery === null ? '讀取筆記列表中…' : '搜尋已儲存筆記中…'}</p>
   {:else if error}
     <p role="alert">{error} <button type="button" class="secondary-button" onclick={refreshList}>重新整理</button></p>
+  {:else if submittedQuery !== null}
+    <p role="status">找到 {savedNotes.length} 份 Cornell 筆記。</p>
   {/if}
 
-  {#if !loadingList && savedNotes.length === 0 && !error}
+  {#if !loadingList && savedNotes.length === 0 && !error && submittedQuery === null}
     <p class="empty">還沒有筆記。建立第一份 Cornell 筆記，從想回想的一題開始。</p>
   {:else if savedNotes.length > 0}
     <ul class="note-list">
@@ -88,6 +122,20 @@
 {/if}
 
 <style>
+  .search-form { display: grid; gap: 0.5rem; margin-block-start: 1.5rem; }
+  .search-form label { font-weight: 650; }
+  .search-form div { display: flex; gap: 0.55rem; }
+  .search-form input {
+    width: min(100%, 24rem);
+    padding: 0.55rem 0.9rem;
+    background: var(--paper);
+    color: var(--ink);
+    border: 1px solid var(--edge);
+    border-radius: 0.55rem;
+    font: inherit;
+  }
+  .search-form button:disabled { opacity: 0.55; }
+
   .empty {
     margin-block: 1.5rem;
     padding: 2rem;

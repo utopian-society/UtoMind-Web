@@ -35,7 +35,7 @@ test('已驗證的擁有者可儲存並讀取獨立筆記的最新版', async ({
   expect((await list.json()).notes).toContainEqual({ id, version: 2 });
 });
 
-test('沒有有效擁有者身分時不能列出、讀取或覆寫已存筆記', async ({ request }) => {
+test('沒有有效擁有者身分時不能列出、搜尋、讀取或覆寫已存筆記', async ({ request }) => {
   const id = randomUUID();
   const path = `/api/notes/${id}`;
   const original = opaqueEnvelope(1);
@@ -44,6 +44,7 @@ test('沒有有效擁有者身分時不能列出、讀取或覆寫已存筆記',
   const invalidHeaders: Record<string, string>[] = [{}, { Authorization: 'Bearer invalid-fixture-token' }];
   for (const headers of invalidHeaders) {
     expect((await request.get('/api/notes', { headers })).status()).toBe(401);
+    expect((await request.post('/api/notes/search', { headers, data: { positions: [1] } })).status()).toBe(401);
     expect((await request.get(path, { headers })).status()).toBe(401);
     expect((await request.put(path, { headers, data: opaqueEnvelope(2) })).status()).toBe(401);
   }
