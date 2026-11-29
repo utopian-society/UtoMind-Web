@@ -1,5 +1,6 @@
-use super::Envelope;
+use crate::http::Envelope;
 use serde::{Deserialize, Serialize};
+use worker::wasm_bindgen::JsValue;
 use worker::{D1Database, Error, Result};
 
 pub(super) struct NoteStore(D1Database);
@@ -15,8 +16,6 @@ pub(super) struct StoredNote {
     #[serde(flatten)]
     metadata: NoteVersion,
     envelope: Envelope,
-    #[serde(skip)]
-    pub notebook_generation: u64,
 }
 
 #[derive(Deserialize)]
@@ -24,7 +23,32 @@ struct StoredRow {
     id: String,
     version: u64,
     envelope: String,
+}
+
+#[derive(Deserialize)]
+struct SnapshotRow {
+    #[serde(flatten)]
+    note: StoredRow,
     notebook_generation: u64,
+}
+
+pub(super) struct NoteSnapshot {
+    pub note: StoredNote,
+    pub notebook_generation: u64,
+}
+
+impl StoredRow {
+    fn into_note(self) -> Result<StoredNote> {
+        let envelope = serde_json::from_str(&self.envelope)
+            .map_err(|_| Error::RustError("Invalid stored envelope".into()))?;
+        Ok(StoredNote {
+            metadata: NoteVersion {
+                id: self.id,
+                version: self.version,
+            },
+            envelope,
+        })
+    }
 }
 
 impl NoteStore {
@@ -40,8 +64,9 @@ impl NoteStore {
             .results()
     }
 
-    pub async fn load(&self, id: &str) -> Result<Option<StoredNote>> {
-        let row: Option<StoredRow> = self
+    pub async fn load(&self, id: &str) -> Result<Option<NoteSnapshot>> {
+        // The versioned envelope and the generation must come from the same D1 snapshot.
+        let row: Option<SnapshotRow> = self
             .0
             .prepare(
                 "SELECT id, version, envelope, generation AS notebook_generation
@@ -52,31 +77,59 @@ impl NoteStore {
             .await?;
 
         row.map(|row| {
-            let envelope = serde_json::from_str(&row.envelope)
-                .map_err(|_| Error::RustError("Invalid stored envelope".into()))?;
-            Ok(StoredNote {
-                metadata: NoteVersion {
-                    id: row.id,
-                    version: row.version,
-                },
-                envelope,
+            Ok(NoteSnapshot {
+                note: row.note.into_note()?,
                 notebook_generation: row.notebook_generation,
             })
         })
         .transpose()
     }
 
-    pub async fn save(&self, id: &str, envelope: &Envelope) -> Result<NoteVersion> {
+    pub async fn search(&self, positions: &[u16]) -> Result<Vec<StoredNote>> {
+        let positions = serde_json::to_string(positions)
+            .map_err(|_| Error::RustError("Could not serialize query positions".into()))?;
+        // Return an indexed row only if every requested bit is set. Unindexed legacy
+        // rows are checked in the browser until the owner saves them with an index.
+        self.0
+            .prepare(
+                "SELECT id, version, envelope FROM notes
+                 WHERE search_index IS NULL OR NOT EXISTS (
+                     SELECT 1 FROM json_each(?1) AS position
+                     WHERE ((instr('0123456789abcdef', substr(search_index, 1 + position.value / 4, 1)) - 1)
+                            & (1 << (position.value % 4))) = 0
+                 )
+                 ORDER BY rowid DESC",
+            )
+            .bind(&[positions.into()])?
+            .all()
+            .await?
+            .results::<StoredRow>()?
+            .into_iter()
+            .map(StoredRow::into_note)
+            .collect()
+    }
+
+    pub async fn save(
+        &self,
+        id: &str,
+        envelope: &Envelope,
+        search_index: Option<&str>,
+    ) -> Result<NoteVersion> {
         let envelope = serde_json::to_string(envelope)
             .map_err(|_| Error::RustError("Could not serialize envelope".into()))?;
 
         self.0
             .prepare(
-                "INSERT INTO notes (id, version, envelope) VALUES (?1, 1, ?2)
-                 ON CONFLICT(id) DO UPDATE SET version = notes.version + 1, envelope = excluded.envelope
+                "INSERT INTO notes (id, version, envelope, search_index) VALUES (?1, 1, ?2, ?3)
+                 ON CONFLICT(id) DO UPDATE SET version = notes.version + 1,
+                     envelope = excluded.envelope, search_index = excluded.search_index
                  RETURNING id, version",
             )
-            .bind(&[id.into(), envelope.into()])?
+            .bind(&[
+                id.into(),
+                envelope.into(),
+                search_index.map_or(JsValue::NULL, Into::into),
+            ])?
             .first(None)
             .await?
             .ok_or_else(|| Error::RustError("Save did not return a version".into()))

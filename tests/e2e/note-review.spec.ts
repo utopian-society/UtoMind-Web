@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
+import { importContentKeys } from '../../web/src/lib/content-crypto';
 import { getNoteSearchFields, getQuestionSource } from '../../web/src/lib/cornell-review';
 import { createNoteRepository } from '../../web/src/lib/notes';
 import fixture from '../harness/fixture.json' with { type: 'json' };
@@ -20,8 +21,8 @@ async function selectPhrase(field: Locator, phrase: string) {
 
 async function loadSavedNote(page: Page, id: string) {
   const base64 = await page.evaluate((slot) => sessionStorage.getItem(slot), fixture.keySlot);
-  const key = await crypto.subtle.importKey('raw', Buffer.from(base64!, 'base64'), 'AES-GCM', false, ['encrypt', 'decrypt']);
-  const notes = createNoteRepository(key, (path, init) => fetch(new URL(path, page.url()), {
+  const keys = await importContentKeys(Buffer.from(base64!, 'base64'));
+  const notes = createNoteRepository(keys, (path, init) => fetch(new URL(path, page.url()), {
     ...init,
     headers: { ...init.headers, Authorization: `Bearer ${fixture.token}` },
   }));

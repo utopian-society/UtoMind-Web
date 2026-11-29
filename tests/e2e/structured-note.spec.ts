@@ -1,6 +1,6 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { expect, test } from '@playwright/test';
-import { decryptJson, encryptJson } from '../../web/src/lib/content-crypto';
+import { decryptJson, encryptJson, importContentKeys } from '../../web/src/lib/content-crypto';
 import { newCornellNote } from '../../web/src/lib/cornell';
 import { getQuestionSource } from '../../web/src/lib/cornell-review';
 import { createNoteRepository } from '../../web/src/lib/notes';
@@ -10,8 +10,8 @@ import fixture from '../harness/fixture.json' with { type: 'json' };
 const ownerHeaders = { Authorization: `Bearer ${fixture.token}` };
 
 test('筆記儲存拒絕非法結構，原密文與已存版本仍可讀取', async ({ baseURL, request }) => {
-  const key = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
-  const notes = createNoteRepository(key, (path, init) => fetch(new URL(path, baseURL), {
+  const keys = await importContentKeys(randomBytes(32));
+  const notes = createNoteRepository(keys, (path, init) => fetch(new URL(path, baseURL), {
     ...init,
     headers: { ...init.headers, ...ownerHeaders },
   }));
@@ -39,22 +39,22 @@ test('筆記儲存拒絕非法結構，原密文與已存版本仍可讀取', as
 });
 
 test('解密後拒絕未定義的內容區塊類型', async ({ baseURL, request }) => {
-  const key = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
-  const notes = createNoteRepository(key, (path, init) => fetch(new URL(path, baseURL), {
+  const keys = await importContentKeys(randomBytes(32));
+  const notes = createNoteRepository(keys, (path, init) => fetch(new URL(path, baseURL), {
     ...init,
     headers: { ...init.headers, ...ownerHeaders },
   }));
   const id = randomUUID();
   const document = { ...newCornellNote(), summary: [{ id: 'markup', type: 'html', html: '<em>文字</em>' }] };
-  const envelope = await encryptJson(key, `cornell-note:${id}`, document);
+  const envelope = await encryptJson(keys.dataKey, `cornell-note:${id}`, document);
   expect((await request.put(`/api/notes/${id}`, { headers: ownerHeaders, data: envelope })).ok()).toBe(true);
 
   await expect(notes.load(id)).rejects.toThrow('Invalid structured content block');
 });
 
 test('第 2 版筆記保留結構與 ID，在新版讀取時仍須確認完成', async ({ baseURL, request }) => {
-  const key = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
-  const notes = createNoteRepository(key, (path, init) => fetch(new URL(path, baseURL), {
+  const keys = await importContentKeys(randomBytes(32));
+  const notes = createNoteRepository(keys, (path, init) => fetch(new URL(path, baseURL), {
     ...init,
     headers: { ...init.headers, ...ownerHeaders },
   }));
@@ -65,7 +65,7 @@ test('第 2 版筆記保留結構與 ID，在新版讀取時仍須確認完成',
     recall: [{ id: 'recall-formula', type: 'formula', latex: '2^2=4' }],
   };
   const legacy = { schemaVersion: 2, rows: [legacyRow], summary: [{ id: 'summary-block', type: 'paragraph', text: '平方' }] };
-  const envelope = await encryptJson(key, `cornell-note:${id}`, legacy);
+  const envelope = await encryptJson(keys.dataKey, `cornell-note:${id}`, legacy);
   expect((await request.put(`/api/notes/${id}`, { headers: ownerHeaders, data: envelope })).ok()).toBe(true);
 
   const saved = await notes.load(id);
@@ -75,7 +75,7 @@ test('第 2 版筆記保留結構與 ID，在新版讀取時仍須確認完成',
   expect(await getQuestionSource(saved)).toBeNull();
 });
 
-test('舊筆記保留筆記列與回想作答，可接著新增一個段落', async ({ page, request }) => {
+test('舊筆記可搜尋、保留筆記列與回想作答，續編後可搜尋新版', async ({ page, request }) => {
   await page.goto('/');
   const keyBase64 = await page.evaluate((slot) => sessionStorage.getItem(slot), fixture.keySlot);
   expect(keyBase64).toBeTruthy();
@@ -94,6 +94,11 @@ test('舊筆記保留筆記列與回想作答，可接著新增一個段落', as
 
   await page.getByRole('button', { name: /知識學習/ }).click();
   const open = page.getByRole('button', { name: `開啟 Cornell 筆記 ${id.slice(0, 8)}` });
+  const searchBox = page.getByRole('searchbox', { name: '搜尋 Cornell 筆記' });
+  const search = page.getByRole('button', { name: '搜尋', exact: true });
+  await searchBox.fill('地軸');
+  await search.click();
+  await expect(page.getByRole('status')).toHaveText('找到 1 份 Cornell 筆記。');
   await open.click();
   const firstParagraph = page.getByRole('textbox', { name: '回想作答', exact: true });
   const back = page.getByRole('button', { name: /返回筆記列表/ });
@@ -131,6 +136,8 @@ test('舊筆記保留筆記列與回想作答，可接著新增一個段落', as
     }],
     summary: [{ type: 'paragraph', text: summary }],
   });
+  await searchBox.fill('南北半球');
+  await search.click();
   await open.click();
   await expect(firstParagraph).toHaveValue(recall);
   await expect(secondParagraph).toHaveValue(addition);

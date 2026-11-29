@@ -1,6 +1,7 @@
-import { decryptJson, encryptJson, readEncryptedEnvelope } from './content-crypto';
+import { decryptJson, encryptJson, readEncryptedEnvelope, type ContentKeys } from './content-crypto';
 import { isUuidV4, readCornellNote, type CornellNote } from './cornell';
 import { verifyCornellConfirmation } from './cornell-review';
+import { buildNoteIndex, canSearchNotes, prepareNoteSearch } from './note-search';
 import { requestWorkspace, type WorkspaceRequest } from './workspace-request';
 
 export type NoteVersion = Readonly<{ id: string; version: number }>;
@@ -9,6 +10,7 @@ type LoadedNote = SavedNote & Readonly<{ notebookGeneration: number; envelopeNon
 
 export interface NoteRepository {
   list(): Promise<NoteVersion[]>;
+  search(query: string): Promise<NoteVersion[]>;
   load(id: string): Promise<LoadedNote>;
   save(id: string, document: CornellNote): Promise<NoteVersion>;
 }
@@ -34,8 +36,15 @@ function notePath(id: string): string {
   return `/api/notes/${id}`;
 }
 
+function readStored(value: unknown): NoteVersion & { envelope: unknown } {
+  if (typeof value !== 'object' || value === null || !('envelope' in value)) {
+    throw new Error('Invalid note response');
+  }
+  return { ...readVersion(value), envelope: value.envelope };
+}
+
 export function createNoteRepository(
-  dataKey: CryptoKey,
+  { dataKey, searchKey }: ContentKeys,
   request: WorkspaceRequest = (path, init) => fetch(path, init),
 ): NoteRepository {
   async function readResponse(path: string, init?: RequestInit): Promise<Response> {
@@ -48,6 +57,10 @@ export function createNoteRepository(
     return (await readResponse(path, init)).json();
   }
 
+  async function readDocument(id: string, envelope: unknown): Promise<CornellNote> {
+    return readCornellNote(await decryptJson(dataKey, `cornell-note:${id}`, envelope));
+  }
+
   return {
     async list() {
       const result = await readJson('/api/notes');
@@ -57,6 +70,28 @@ export function createNoteRepository(
       return result.notes.map(readVersion);
     },
 
+    async search(query) {
+      if (!canSearchNotes(query)) return [];
+      const search = await prepareNoteSearch(searchKey, query);
+      const result = await readJson('/api/notes/search', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ positions: search.positions }),
+      });
+      if (typeof result !== 'object' || result === null || !('notes' in result) || !Array.isArray(result.notes)) {
+        throw new Error('Invalid note search response');
+      }
+
+      const matches: NoteVersion[] = [];
+      for (const candidate of result.notes) {
+        const { id, version, envelope } = readStored(candidate);
+        // An unreadable candidate cannot be confirmed, and need not hide readable notes.
+        const document = await readDocument(id, envelope).catch(() => null);
+        if (document && search.matches(document)) matches.push({ id, version });
+      }
+      return matches;
+    },
+
     async load(id) {
       const response = await readResponse(notePath(id));
       const generationHeader = response.headers.get('X-UtoMind-Notebook-Generation');
@@ -64,26 +99,24 @@ export function createNoteRepository(
       if (!generationHeader || !/^\d+$/.test(generationHeader) || !Number.isSafeInteger(notebookGeneration)) {
         throw new Error('Invalid notebook generation');
       }
-      const result: unknown = await response.json();
-      if (typeof result !== 'object' || result === null || !('envelope' in result)) {
-        throw new Error('Invalid note response');
-      }
-      const version = readVersion(result);
-      if (version.id !== id) throw new Error('Note response does not match');
-      const envelope = readEncryptedEnvelope(result.envelope);
-      const decoded = await decryptJson(dataKey, `cornell-note:${id}`, envelope);
-      const document = await verifyCornellConfirmation(readCornellNote(decoded));
-      return { ...version, document, notebookGeneration, envelopeNonce: envelope.nonce };
+      const stored = readStored(await response.json());
+      if (stored.id !== id) throw new Error('Note response does not match');
+      const envelope = readEncryptedEnvelope(stored.envelope);
+      const document = await verifyCornellConfirmation(await readDocument(id, envelope));
+      return { id, version: stored.version, document, notebookGeneration, envelopeNonce: envelope.nonce };
     },
 
     async save(id, document) {
       const path = notePath(id);
       const validated = await verifyCornellConfirmation(readCornellNote(document));
-      const envelope = await encryptJson(dataKey, `cornell-note:${id}`, validated);
+      const [envelope, searchIndex] = await Promise.all([
+        encryptJson(dataKey, `cornell-note:${id}`, validated),
+        buildNoteIndex(searchKey, validated),
+      ]);
       const version = readVersion(await readJson(path, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(envelope),
+        body: JSON.stringify({ ...envelope, searchIndex }),
       }));
       if (version.id !== id) throw new Error('Note response does not match');
       return version;

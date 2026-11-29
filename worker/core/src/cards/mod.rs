@@ -9,6 +9,7 @@ use worker::{Env, Method, Request, Response};
 
 const CARDS_PATH: &str = "/api/cards";
 const CARD_PREFIX: &str = "/api/cards/";
+const MAX_ACCEPTANCE_BYTES: usize = 256 * 1024;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -43,7 +44,8 @@ pub(crate) async fn route(
         return Err(Problem::MethodNotAllowed("PUT"));
     }
 
-    let acceptance: Acceptance = read_json(&mut request).await?;
+    let acceptance: Acceptance =
+        read_json(&mut request, MAX_ACCEPTANCE_BYTES, Problem::InvalidEnvelope).await?;
     if !acceptance.envelope.is_supported() || acceptance.notebook_generation > MAX_SAFE_JS_INTEGER {
         return Err(Problem::InvalidEnvelope);
     }

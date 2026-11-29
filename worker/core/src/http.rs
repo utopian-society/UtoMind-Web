@@ -3,15 +3,14 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::json;
 use worker::{Request, Response, Result};
 
-const MAX_BODY_BYTES: usize = 256 * 1024;
 pub(crate) const MAX_SAFE_JS_INTEGER: u64 = 9_007_199_254_740_991;
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Envelope {
-    format: u8,
-    nonce: String,
-    ciphertext: String,
+    pub(crate) format: u8,
+    pub(crate) nonce: String,
+    pub(crate) ciphertext: String,
 }
 
 impl Envelope {
@@ -24,7 +23,11 @@ impl Envelope {
     }
 }
 
-pub(crate) async fn read_json<T: DeserializeOwned>(request: &mut Request) -> ApiResult<T> {
+pub(crate) async fn read_json<T: DeserializeOwned>(
+    request: &mut Request,
+    limit: usize,
+    invalid: Problem,
+) -> ApiResult<T> {
     let content_type = request.headers().get("Content-Type")?.unwrap_or_default();
     if !content_type
         .split(';')
@@ -34,16 +37,16 @@ pub(crate) async fn read_json<T: DeserializeOwned>(request: &mut Request) -> Api
         return Err(Problem::UnsupportedMediaType);
     }
 
-    let mut body = request.stream().map_err(|_| Problem::InvalidEnvelope)?;
+    let mut body = request.stream().map_err(|_| invalid)?;
     let mut bytes = Vec::new();
     while let Some(chunk) = body.next().await {
-        let chunk = chunk.map_err(|_| Problem::InvalidEnvelope)?;
-        if chunk.len() > MAX_BODY_BYTES - bytes.len() {
+        let chunk = chunk.map_err(|_| invalid)?;
+        if chunk.len() > limit - bytes.len() {
             return Err(Problem::TooLarge);
         }
         bytes.extend_from_slice(&chunk);
     }
-    serde_json::from_slice(&bytes).map_err(|_| Problem::InvalidEnvelope)
+    serde_json::from_slice(&bytes).map_err(|_| invalid)
 }
 
 pub(crate) fn is_uuid_v4(id: &str) -> bool {
@@ -64,11 +67,13 @@ fn is_base64url(s: &str) -> bool {
 
 pub(crate) type ApiResult<T> = std::result::Result<T, Problem>;
 
+#[derive(Clone, Copy)]
 pub(crate) enum Problem {
     Unauthorized,
     NotFound,
     MethodNotAllowed(&'static str),
     InvalidEnvelope,
+    InvalidSearch,
     UnsupportedMediaType,
     TooLarge,
     NotebookChanged,
@@ -90,6 +95,7 @@ impl Problem {
             Self::NotFound => (404, "not_found"),
             Self::MethodNotAllowed(_) => (405, "method_not_allowed"),
             Self::InvalidEnvelope => (400, "invalid_envelope"),
+            Self::InvalidSearch => (400, "invalid_search_data"),
             Self::UnsupportedMediaType => (415, "unsupported_media_type"),
             Self::TooLarge => (413, "request_too_large"),
             Self::NotebookChanged => (409, "notebook_changed"),

@@ -1,6 +1,7 @@
 import { mount } from 'svelte';
 import App from '../../web/src/App.svelte';
 import { createCardRepository } from '../../web/src/lib/cards';
+import { importContentKeys } from '../../web/src/lib/content-crypto';
 import { createNoteRepository } from '../../web/src/lib/notes';
 import type { WorkspaceRequest } from '../../web/src/lib/workspace-request';
 import fixture from './fixture.json';
@@ -17,14 +18,14 @@ function fixtureKeyBytes(): Uint8Array<ArrayBuffer> {
 
 const target = document.getElementById('app')!;
 if (location.protocol === 'http:' && ['127.0.0.1', 'localhost'].includes(location.hostname)) {
-  const key = await crypto.subtle.importKey('raw', fixtureKeyBytes(), 'AES-GCM', false, ['encrypt', 'decrypt']);
+  const keys = await importContentKeys(fixtureKeyBytes());
   const request: WorkspaceRequest = (path, init) => {
     const headers = new Headers(init.headers);
     headers.set('Authorization', `Bearer ${fixture.token}`);
     return fetch(path, { ...init, headers });
   };
-  const notes = createNoteRepository(key, request);
-  const cards = createCardRepository(key, request);
+  const notes = createNoteRepository(keys, request);
+  const cards = createCardRepository(keys.dataKey, request);
   mount(App, { target, props: { notes, cards } });
 } else {
   mount(App, { target });
