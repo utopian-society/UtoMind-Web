@@ -29,6 +29,9 @@ test('正式入口未登入時鎖住筆記，測試憑證也不能讀寫', async
   expect((await request.put(`/api/cards/${randomUUID()}`, { headers, data: {} })).status()).toBe(401);
   expect((await request.patch(`/api/cards/${randomUUID()}`, { headers, data: {} })).status()).toBe(401);
   expect((await request.get('/api/cards/due', { headers })).status()).toBe(401);
+  expect((await request.head('/api/ai-relay/models', { headers })).status()).toBe(401);
+  expect((await request.post('/api/ai-relay/completions', { headers, data: {} })).status()).toBe(401);
+  expect((await request.post('/api/ai-settings/consent', { headers, data: {} })).status()).toBe(401);
   expect((await request.post(`/api/cards/${randomUUID()}/review`, {
     headers, data: { contentVersion: 1, scheduleVersion: 0, rating: 'again' },
   })).status()).toBe(401);

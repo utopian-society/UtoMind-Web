@@ -31,7 +31,7 @@ export async function startCardGeneration(page: Page, courseName?: string) {
   await page.getByRole('button', { name: '產生純文字提示詞' }).click();
   await expect(page.getByRole('textbox', { name: '純文字提示詞' })).toHaveValue(/3 × 4 = 12/);
   const { id } = await (await saved).json();
-  return { noteId: String(id), rowId, requestId: await promptRequestId(page) };
+  return { noteId: String(id), rowId, rowAlias: await promptRowAlias(page), requestId: await promptRequestId(page) };
 }
 
 export async function promptRequestId(page: Page) {
@@ -43,6 +43,15 @@ export function requestIdFromPrompt(prompt: string) {
   const match = /"requestId":"([0-9a-f-]{36})"/.exec(prompt);
   expect(match, '提示詞應要求 AI 回覆本次產卡的識別碼').not.toBeNull();
   return match![1];
+}
+
+export function rowAliasFromPrompt(prompt: string, index = 0): string {
+  const evidence = JSON.parse(prompt.split('\n出題依據：\n')[1]);
+  return evidence.rows[index].id;
+}
+
+export async function promptRowAlias(page: Page, index = 0) {
+  return rowAliasFromPrompt(await page.getByRole('textbox', { name: '純文字提示詞' }).inputValue(), index);
 }
 
 type ReplySource = string | { id: string; quote: string };
