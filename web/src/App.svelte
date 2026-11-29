@@ -6,6 +6,7 @@
   import type { NoteRepository } from './lib/notes';
   import './style.css';
 
+  const brandIcon = new URL('./assets/utomind-icon.svg?no-inline', import.meta.url).href;
   let { notes, cards, aiSettings }: {
     notes?: NoteRepository;
     cards?: CardRepository;
@@ -15,9 +16,13 @@
   const goHome = () => { inKnowledge = false; };
 </script>
 
+<svelte:head>
+  <link rel="icon" type="image/svg+xml" sizes="any" href={brandIcon} />
+</svelte:head>
+
 <header class="site-header">
   <div class="site-header-inner">
-    <span class="wordmark"><span class="brand-mark" aria-hidden="true"></span> UtoMind</span>
+    <span class="wordmark"><img src={brandIcon} alt="" width="32" height="32" /> UtoMind</span>
     <span class="site-caption">個人工作台</span>
   </div>
 </header>
