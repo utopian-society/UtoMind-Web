@@ -107,7 +107,7 @@ test('公式、清單與表格可加密儲存、重開並再編輯，明文留�
   decipher.setAuthTag(cipherBytes.subarray(-16));
   const document = JSON.parse(Buffer.concat([decipher.update(cipherBytes.subarray(0, -16)), decipher.final()]).toString('utf8'));
   expect(document).toMatchObject({
-    schemaVersion: 2,
+    schemaVersion: 3,
     rows: [{
       cue: [{ type: 'paragraph', text: cue }],
       recall: [
