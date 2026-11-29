@@ -3,6 +3,7 @@
   import CardGeneration from './CardGeneration.svelte';
   import CardLibrary from './CardLibrary.svelte';
   import NoteEditor from './NoteEditor.svelte';
+  import TodayReview from './TodayReview.svelte';
   import type { AiSettingsRepository } from './lib/ai-settings';
   import type { CardRepository } from './lib/cards';
   import { newCornellNote, type CornellNote } from './lib/cornell';
@@ -19,7 +20,7 @@
   let loadingList = $state(true);
   let openingId = $state<string | null>(null);
   let error = $state('');
-  let inCardLibrary = $state(false);
+  let cardView = $state<'library' | 'review' | null>(null);
   let active = $state.raw<{ id: string; version: number | null; document: CornellNote } | null>(null);
   let searchText = $state('');
   let submittedQuery = $state<string | null>(null);
@@ -76,6 +77,11 @@
     active = null;
     void refreshList();
   }
+
+  function closeCardView() {
+    cardView = null;
+    void refreshList();
+  }
 </script>
 
 {#if active}
@@ -84,8 +90,10 @@
       {#if cards}<CardGeneration {notes} {cards} {aiSettings} noteId={id} />{/if}
     {/snippet}
   </NoteEditor>
-{:else if inCardLibrary && cards}
-  <CardLibrary {cards} onclose={() => { inCardLibrary = false; void refreshList(); }} />
+{:else if cardView === 'library' && cards}
+  <CardLibrary {cards} onclose={closeCardView} />
+{:else if cardView === 'review' && cards}
+  <TodayReview {cards} onclose={closeCardView} />
 {:else}
   <button type="button" class="back-link" onclick={onhome}>← 返回首頁</button>
   <header class="section-header">
@@ -95,7 +103,8 @@
     </div>
     <div class="section-actions">
       {#if cards}
-        <button type="button" class="secondary-button" onclick={() => inCardLibrary = true} disabled={openingId !== null}>卡庫</button>
+        <button type="button" class="secondary-button" onclick={() => cardView = 'library'} disabled={openingId !== null}>卡庫</button>
+        <button type="button" class="secondary-button" onclick={() => cardView = 'review'} disabled={openingId !== null}>今日複習</button>
       {/if}
       <button type="button" class="primary-button" onclick={createNote} disabled={openingId !== null}>建立 Cornell 筆記</button>
     </div>

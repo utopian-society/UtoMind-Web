@@ -74,10 +74,12 @@ pub(crate) enum Problem {
     MethodNotAllowed(&'static str),
     InvalidEnvelope,
     InvalidSearch,
+    InvalidReview,
     UnsupportedMediaType,
     TooLarge,
     NotebookChanged,
     CardAlreadyExists,
+    ReviewUnavailable,
     Internal,
 }
 
@@ -96,10 +98,12 @@ impl Problem {
             Self::MethodNotAllowed(_) => (405, "method_not_allowed"),
             Self::InvalidEnvelope => (400, "invalid_envelope"),
             Self::InvalidSearch => (400, "invalid_search_data"),
+            Self::InvalidReview => (400, "invalid_review"),
             Self::UnsupportedMediaType => (415, "unsupported_media_type"),
             Self::TooLarge => (413, "request_too_large"),
             Self::NotebookChanged => (409, "notebook_changed"),
             Self::CardAlreadyExists => (409, "card_already_exists"),
+            Self::ReviewUnavailable => (409, "review_unavailable"),
             Self::Internal => (500, "internal_error"),
         };
         let mut response = Response::from_json(&json!({ "error": code }))?.with_status(status);

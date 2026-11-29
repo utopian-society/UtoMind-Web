@@ -1,5 +1,5 @@
 use utomind_worker_core::VerifiedOwner;
-use worker::{Context, Env, Request, Response, Result, event};
+use worker::{Context, Date, Env, Request, Response, Result, event};
 
 fn verify_fixture_owner(request: &Request, env: &Env) -> Option<VerifiedOwner> {
     let url = request.url().ok()?;
@@ -15,5 +15,13 @@ fn verify_fixture_owner(request: &Request, env: &Env) -> Option<VerifiedOwner> {
 #[event(fetch)]
 async fn fetch(request: Request, env: Env, _ctx: Context) -> Result<Response> {
     let owner = verify_fixture_owner(&request, &env);
-    utomind_worker_core::serve_workspace(request, &env, owner).await
+    // Only the loopback fixture can hold server time still across browser contexts.
+    let fixture_now = request
+        .headers()
+        .get("X-UtoMind-Fixture-Now")?
+        .and_then(|value| value.parse().ok());
+    utomind_worker_core::serve_workspace(request, &env, owner, || {
+        fixture_now.unwrap_or_else(|| Date::now().as_millis())
+    })
+    .await
 }

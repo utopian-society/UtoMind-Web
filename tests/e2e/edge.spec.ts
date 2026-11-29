@@ -12,6 +12,7 @@ test('正式入口未登入時鎖住筆記，測試憑證也不能讀寫', async
   await expect(page.getByRole('searchbox', { name: '搜尋 Cornell 筆記' })).toHaveCount(0);
   expect(await page.evaluate((slot) => sessionStorage.getItem(slot), fixture.keySlot)).toBeNull();
   await expect(page.getByRole('button', { name: '卡庫' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '今日複習' })).toHaveCount(0);
 
   const headers = { Authorization: `Bearer ${fixture.token}` };
   const path = `/api/notes/${randomUUID()}`;
@@ -21,4 +22,8 @@ test('正式入口未登入時鎖住筆記，測試憑證也不能讀寫', async
   expect((await request.post('/api/notes/search', { headers, data: { positions: [1] } })).status()).toBe(401);
   expect((await request.get('/api/cards', { headers })).status()).toBe(401);
   expect((await request.put(`/api/cards/${randomUUID()}`, { headers, data: {} })).status()).toBe(401);
+  expect((await request.get('/api/cards/due', { headers })).status()).toBe(401);
+  expect((await request.post(`/api/cards/${randomUUID()}/review`, {
+    headers, data: { scheduleVersion: 0, rating: 'again' },
+  })).status()).toBe(401);
 });
