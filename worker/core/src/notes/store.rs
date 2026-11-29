@@ -15,6 +15,8 @@ pub(super) struct StoredNote {
     #[serde(flatten)]
     metadata: NoteVersion,
     envelope: Envelope,
+    #[serde(skip)]
+    pub notebook_generation: u64,
 }
 
 #[derive(Deserialize)]
@@ -22,6 +24,7 @@ struct StoredRow {
     id: String,
     version: u64,
     envelope: String,
+    notebook_generation: u64,
 }
 
 impl NoteStore {
@@ -40,7 +43,10 @@ impl NoteStore {
     pub async fn load(&self, id: &str) -> Result<Option<StoredNote>> {
         let row: Option<StoredRow> = self
             .0
-            .prepare("SELECT id, version, envelope FROM notes WHERE id = ?1")
+            .prepare(
+                "SELECT id, version, envelope, generation AS notebook_generation
+                 FROM notes CROSS JOIN notebook_clock WHERE id = ?1 AND singleton = 1",
+            )
             .bind(&[id.into()])?
             .first(None)
             .await?;
@@ -54,6 +60,7 @@ impl NoteStore {
                     version: row.version,
                 },
                 envelope,
+                notebook_generation: row.notebook_generation,
             })
         })
         .transpose()

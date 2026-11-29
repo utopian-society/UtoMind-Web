@@ -15,5 +15,5 @@ fn verify_fixture_owner(request: &Request, env: &Env) -> Option<VerifiedOwner> {
 #[event(fetch)]
 async fn fetch(request: Request, env: Env, _ctx: Context) -> Result<Response> {
     let owner = verify_fixture_owner(&request, &env);
-    utomind_worker_core::serve_notes(request, &env, owner).await
+    utomind_worker_core::serve_workspace(request, &env, owner).await
 }

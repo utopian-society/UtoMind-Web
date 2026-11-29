@@ -1,10 +1,11 @@
 <script lang="ts">
   import Home from './Home.svelte';
   import Knowledge from './Knowledge.svelte';
+  import type { CardRepository } from './lib/cards';
   import type { NoteRepository } from './lib/notes';
   import './style.css';
 
-  let { notes }: { notes?: NoteRepository } = $props();
+  let { notes, cards }: { notes?: NoteRepository; cards?: CardRepository } = $props();
   let inKnowledge = $state(false);
   const goHome = () => { inKnowledge = false; };
 </script>
@@ -18,7 +19,7 @@
 
 <main class="page">
   {#if inKnowledge && notes}
-    <Knowledge {notes} onhome={goHome} />
+    <Knowledge {notes} {cards} onhome={goHome} />
   {:else if inKnowledge}
     <button type="button" class="back-link" onclick={goHome}>← 返回首頁</button>
     <h1>知識學習</h1>

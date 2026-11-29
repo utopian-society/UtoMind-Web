@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, tick, untrack } from 'svelte';
+  import { onDestroy, tick, untrack, type Snippet } from 'svelte';
   import ContentField from './ContentField.svelte';
   import ContentToolbar from './ContentToolbar.svelte';
   import RecallReview from './RecallReview.svelte';
@@ -9,10 +9,11 @@
   import type { NoteRepository } from './lib/notes';
   import { newContentBlock, type ContentBlockType, type StructuredContent } from './lib/structured-content';
 
-  let { initial, save, onclose }: {
+  let { initial, save, onclose, cardGeneration }: {
     initial: { id: string; version: number | null; document: CornellNote };
     save: NoteRepository['save'];
     onclose: () => void;
+    cardGeneration?: Snippet<[string]>;
   } = $props();
 
   const startingPoint = untrack(() => initial);
@@ -196,6 +197,10 @@
     {/if}
   </section>
 </div>
+
+{#if status.phase === 'idle' && status.version !== null && document.confirmation !== null}
+  {@render cardGeneration?.(startingPoint.id)}
+{/if}
 
 <style>
   code { display: inline-block; color: var(--muted); margin-top: 0.5rem; }

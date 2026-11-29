@@ -1,14 +1,18 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import CardGeneration from './CardGeneration.svelte';
+  import CardLibrary from './CardLibrary.svelte';
   import NoteEditor from './NoteEditor.svelte';
+  import type { CardRepository } from './lib/cards';
   import { newCornellNote, type CornellNote } from './lib/cornell';
   import type { NoteRepository, NoteVersion } from './lib/notes';
 
-  let { notes, onhome }: { notes: NoteRepository; onhome: () => void } = $props();
+  let { notes, cards, onhome }: { notes: NoteRepository; cards?: CardRepository; onhome: () => void } = $props();
   let savedNotes = $state.raw<NoteVersion[]>([]);
   let loadingList = $state(true);
   let openingId = $state<string | null>(null);
   let error = $state('');
+  let inCardLibrary = $state(false);
   let active = $state.raw<{ id: string; version: number | null; document: CornellNote } | null>(null);
 
   async function refreshList() {
@@ -48,7 +52,13 @@
 </script>
 
 {#if active}
-  <NoteEditor initial={active} save={notes.save} onclose={closeNote} />
+  <NoteEditor initial={active} save={notes.save} onclose={closeNote}>
+    {#snippet cardGeneration(id: string)}
+      {#if cards}<CardGeneration {notes} {cards} noteId={id} />{/if}
+    {/snippet}
+  </NoteEditor>
+{:else if inCardLibrary && cards}
+  <CardLibrary {cards} onclose={() => { inCardLibrary = false; void refreshList(); }} />
 {:else}
   <button type="button" class="back-link" onclick={onhome}>← 返回首頁</button>
   <header class="section-header">
@@ -56,7 +66,12 @@
       <p class="eyebrow">知識學習</p>
       <h1>Cornell 筆記</h1>
     </div>
-    <button type="button" class="primary-button" onclick={createNote} disabled={openingId !== null}>建立 Cornell 筆記</button>
+    <div class="section-actions">
+      {#if cards}
+        <button type="button" class="secondary-button" onclick={() => inCardLibrary = true} disabled={openingId !== null}>卡庫</button>
+      {/if}
+      <button type="button" class="primary-button" onclick={createNote} disabled={openingId !== null}>建立 Cornell 筆記</button>
+    </div>
   </header>
 
   {#if loadingList}
@@ -88,6 +103,8 @@
 {/if}
 
 <style>
+  .section-actions { display: flex; gap: 0.5rem; }
+
   .empty {
     margin-block: 1.5rem;
     padding: 2rem;

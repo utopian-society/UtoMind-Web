@@ -1,17 +1,17 @@
-import { decryptJson, encryptJson } from './content-crypto';
+import { decryptJson, encryptJson, readEncryptedEnvelope } from './content-crypto';
 import { isUuidV4, readCornellNote, type CornellNote } from './cornell';
 import { verifyCornellConfirmation } from './cornell-review';
+import { requestWorkspace, type WorkspaceRequest } from './workspace-request';
 
 export type NoteVersion = Readonly<{ id: string; version: number }>;
 export type SavedNote = NoteVersion & Readonly<{ document: CornellNote }>;
+type LoadedNote = SavedNote & Readonly<{ notebookGeneration: number; envelopeNonce: string }>;
 
 export interface NoteRepository {
   list(): Promise<NoteVersion[]>;
-  load(id: string): Promise<SavedNote>;
+  load(id: string): Promise<LoadedNote>;
   save(id: string, document: CornellNote): Promise<NoteVersion>;
 }
-
-type RequestNotes = (path: string, init: RequestInit) => Promise<Response>;
 
 export class NotesRequestError extends Error {
   constructor(readonly status: number) {
@@ -36,18 +36,16 @@ function notePath(id: string): string {
 
 export function createNoteRepository(
   dataKey: CryptoKey,
-  request: RequestNotes = (path, init) => fetch(path, init),
+  request: WorkspaceRequest = (path, init) => fetch(path, init),
 ): NoteRepository {
-  async function readJson(path: string, init?: RequestInit): Promise<unknown> {
-    const response = await request(path, {
-      ...init,
-      mode: 'same-origin',
-      credentials: 'same-origin',
-      redirect: 'error',
-      cache: 'no-store',
-    });
+  async function readResponse(path: string, init?: RequestInit): Promise<Response> {
+    const response = await requestWorkspace(request, path, init);
     if (!response.ok) throw new NotesRequestError(response.status);
-    return response.json();
+    return response;
+  }
+
+  async function readJson(path: string, init?: RequestInit): Promise<unknown> {
+    return (await readResponse(path, init)).json();
   }
 
   return {
@@ -60,15 +58,22 @@ export function createNoteRepository(
     },
 
     async load(id) {
-      const result = await readJson(notePath(id));
+      const response = await readResponse(notePath(id));
+      const generationHeader = response.headers.get('X-UtoMind-Notebook-Generation');
+      const notebookGeneration = Number(generationHeader);
+      if (!generationHeader || !/^\d+$/.test(generationHeader) || !Number.isSafeInteger(notebookGeneration)) {
+        throw new Error('Invalid notebook generation');
+      }
+      const result: unknown = await response.json();
       if (typeof result !== 'object' || result === null || !('envelope' in result)) {
         throw new Error('Invalid note response');
       }
       const version = readVersion(result);
       if (version.id !== id) throw new Error('Note response does not match');
-      const decoded = await decryptJson(dataKey, `cornell-note:${id}`, result.envelope);
+      const envelope = readEncryptedEnvelope(result.envelope);
+      const decoded = await decryptJson(dataKey, `cornell-note:${id}`, envelope);
       const document = await verifyCornellConfirmation(readCornellNote(decoded));
-      return { ...version, document };
+      return { ...version, document, notebookGeneration, envelopeNonce: envelope.nonce };
     },
 
     async save(id, document) {
