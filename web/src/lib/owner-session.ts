@@ -3,7 +3,7 @@ import type { OwnerKdfParameters } from './owner-key';
 import { requestWorkspace } from './workspace-request';
 
 export type SignedInOwner = Readonly<{
-  state: 'signedIn'; parameters: OwnerKdfParameters; expiresAt: number; envelope: EncryptedEnvelope;
+  state: 'signedIn'; parameters: OwnerKdfParameters; sessionId: string; expiresAt: number; envelope: EncryptedEnvelope;
 }>;
 
 export type OwnerSessionStatus = SignedInOwner
@@ -33,10 +33,11 @@ async function readStatus(response: Response): Promise<OwnerSessionStatus> {
       return { state: 'signedOut', parameters: readParameters(value.parameters) };
     }
     if (value.state === 'signedIn' && 'parameters' in value && 'envelope' in value
+      && 'sessionId' in value && typeof value.sessionId === 'string' && /^[A-Za-z0-9_-]{22}$/.test(value.sessionId)
       && 'expiresAt' in value && typeof value.expiresAt === 'number' && Number.isSafeInteger(value.expiresAt)) {
       return {
         state: 'signedIn', parameters: readParameters(value.parameters),
-        envelope: readEncryptedEnvelope(value.envelope), expiresAt: value.expiresAt,
+        envelope: readEncryptedEnvelope(value.envelope), sessionId: value.sessionId, expiresAt: value.expiresAt,
       };
     }
   }

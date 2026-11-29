@@ -53,9 +53,9 @@ npx wrangler secret put OWNER_BOOTSTRAP_SECRET --config .env.production.wrangler
 
 - 瀏覽器以 Rust WASM Argon2id（19 MiB、2 次、1 lane）與每個擁有者獨立的 16-byte 公開 salt 衍生根，再以 HKDF-SHA-256 的不同用途分別衍生 32-byte 登入雜湊及 AES-GCM 封套金鑰。封套保護獨立隨機的 32-byte 資料金鑰。
 - 同來源的 `GET /api/auth/session` 在登入前只提供初始化狀態或有版本的公開 KDF 參數；有效登入後才回傳加密封套。`POST /api/auth/login` 以登入雜湊驗證；D1 只保存在初始化時以獨立 salt 再雜湊的驗證值。登入雜湊是可重用的憑證，只經 HTTPS 傳輸（本機 loopback 測試除外）；資料庫外流時弱主密語仍可能被離線猜測。
-- 登入使用 `HttpOnly`、`Secure`、`SameSite=Strict` 的 cookie，有效期固定 30 天。Worker 查 D1 確認尚未到期或撤銷；`DELETE /api/auth/session` 撤銷目前登入。本機重開時可用同一個主密語解鎖。若遺失主密語且沒有可用的解鎖狀態，伺服器無法復原資料。
+- 登入使用 `HttpOnly`、`Secure`、`SameSite=Strict` 的 cookie，有效期固定 30 天。Worker 查 D1 確認尚未到期或撤銷；`DELETE /api/auth/session` 撤銷目前登入。若遺失主密語且沒有可用的解鎖狀態，伺服器無法復原資料。
 
-瀏覽器的 `getOwnerSession()` 可確認伺服器端登入仍有效；`unlockDataKey()` 可在 `onDataKey` 回呼短暫使用資料金鑰位元組，供信任裝置在本機封裝。回呼結束後清除位元組，工作區只持有不可匯出的金鑰。
+解鎖時可勾選「信任此瀏覽器設定檔」。瀏覽器只在本機 IndexedDB 儲存由不可匯出的 AES 金鑰封裝的資料金鑰；重開先由 `getOwnerSession()` 確認同一工作階段仍有效。登出、頁首的「取消信任此設定檔」或無法確認登入會停用自動解鎖。能控制該瀏覽器設定檔的人仍可能讀到內容。
 
 ## 驗證
 
