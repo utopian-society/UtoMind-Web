@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { createDecipheriv } from 'node:crypto';
+import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createServer, type IncomingHttpHeaders } from 'node:http';
 import { stripVTControlCharacters } from 'node:util';
@@ -283,6 +283,45 @@ test('未完成筆記只提醒引用已改動筆記列的卡，小結及多處�
   await expect(reminder(fronts[1])).toHaveCount(0);
 });
 
+test('開啟卡庫及逐張保留不同來源的卡，只讀取整冊密文快照', async ({ page }) => {
+  const first = await startCardGeneration(page);
+  const [firstId] = await acceptCards(page, first.requestId, [{ front: '第一份筆記的卡', sources: [first.rowId] }]);
+  const second = await startCardGeneration(page);
+  const [secondId] = await acceptCards(page, second.requestId, [{ front: '第二份筆記的卡', sources: ['summary'] }]);
+  expect(first.noteId).not.toBe(second.noteId);
+
+  const back = page.getByRole('button', { name: /返回筆記列表/ });
+  await completeNewVersion(page, '第二份筆記的小結已變動');
+  await back.click();
+  await openSavedNote(page, first.noteId);
+  await page.getByRole('textbox', { name: '回想作答', exact: true }).fill('第一份筆記的作答已變動');
+  await back.click();
+
+  const requests: string[] = [];
+  page.on('request', (request) => {
+    const { pathname, search } = new URL(request.url());
+    if (pathname.startsWith('/api/notes/') || pathname.startsWith('/api/cards')) {
+      requests.push(`${request.method()} ${pathname}${search}`);
+    }
+  });
+  await page.getByRole('button', { name: '卡庫' }).click();
+  const keepButtons = [firstId, secondId].map((id) => page.getByRole('article', { name: `卡片 ${id.slice(0, 8)}` })
+    .getByRole('button', { name: '保留原卡' }));
+  for (const keep of keepButtons) await expect(keep).toBeVisible();
+  for (const keep of keepButtons) {
+    await keep.click();
+    await expect(keep).toHaveCount(0);
+  }
+  expect(requests).toEqual([
+    'GET /api/cards',
+    'GET /api/notes/snapshot',
+    `PATCH /api/cards/${firstId}`,
+    'GET /api/notes/snapshot',
+    `PATCH /api/cards/${secondId}`,
+    'GET /api/notes/snapshot',
+  ]);
+});
+
 test('保留原卡只確認這次勘誤變動且不改進度，來源再變仍提醒', async ({ page }) => {
   const { noteId, rowId, requestId } = await startCardGeneration(page);
   const now = Date.UTC(2000, 0, 2, 12);
@@ -328,13 +367,14 @@ test('保留原卡只確認這次勘誤變動且不改進度，來源再變仍�
   } });
   const checked = await decryptFixtureCard(page, id, body.envelope);
   expect(checked).toEqual({ ...originalDocument, source: { ...originalDocument.source, references: [{
-    ...originalDocument.source.references[0], checkedFingerprint: expect.stringMatching(/^[a-f0-9]{64}$/),
+    id: rowId, fingerprint: expect.stringMatching(/^[a-f0-9]{64}$/),
   }] } });
+  expect(checked.source.references[0].fingerprint).not.toBe(originalDocument.source.references[0].fingerprint);
   const dump = fixtureD1(`SELECT * FROM cards WHERE id = '${id}'`);
   const stored = JSON.parse(dump)[0].results[0];
   expect(JSON.parse(stored.envelope)).toEqual(body.envelope);
   const publicData = response.request().url() + response.request().postData() + dump;
-  for (const value of [noteId, rowId, front, checked.source.references[0].checkedFingerprint]) {
+  for (const value of [noteId, rowId, front, checked.source.references[0].fingerprint]) {
     expect(publicData).not.toContain(value);
   }
 
@@ -348,6 +388,120 @@ test('保留原卡只確認這次勘誤變動且不改進度，來源再變仍�
   await back.click();
   await openLibrary.click();
   await expect(reminder).toBeVisible();
+});
+
+test('接近 256 KiB 的原卡可反覆保留，來源引用與雙面及進度維持原樣', async ({ page }) => {
+  const { noteId, requestId } = await startCardGeneration(page);
+  const now = Date.UTC(2000, 0, 2, 12);
+  await page.context().setExtraHTTPHeaders(fixtureTime(now));
+  const front = '近上限卡片';
+  await evaluateReply(page, cardReply(requestId, ['summary'], front, 'a'.repeat(196_132)));
+  const accepted = watchAcceptance(page);
+  await page.getByRole('article', { name: '候選卡片 1' }).getByRole('button', { name: '認收' }).click();
+  const creation = await accepted;
+  expect(creation.status()).toBe(201);
+  const { id } = await creation.json();
+  const creationBytes = Buffer.byteLength(creation.request().postData()!);
+  expect(creationBytes).toBeGreaterThan(262_130);
+  expect(creationBytes).toBeLessThanOrEqual(262_144);
+  const originalEnvelope = creation.request().postDataJSON().envelope;
+  const original = await decryptFixtureCard(page, id, originalEnvelope);
+  await expect(page.getByRole('article', { name: '候選卡片 1' })).toHaveCount(0);
+  const rated = await page.request.post(`/api/cards/${id}/review`, {
+    headers: ownerAt(now), data: { scheduleVersion: 0, rating: 'good' },
+  });
+  expect(rated.ok()).toBe(true);
+  const schedule = await rated.json();
+
+  const back = page.getByRole('button', { name: /返回筆記列表/ });
+  const card = page.getByRole('article', { name: `卡片 ${id.slice(0, 8)}` });
+  const openNote = page.getByRole('button', { name: `開啟 Cornell 筆記 ${noteId.slice(0, 8)}` });
+  for (const [index, summary] of ['改過的小結', '', '乘法表示等量相加。'].entries()) {
+    if (index > 0) await openNote.click();
+    await page.getByRole('textbox', { name: '全篇小結' }).fill(summary);
+    await back.click();
+    await page.getByRole('button', { name: '卡庫' }).click();
+    const keep = card.getByRole('button', { name: '保留原卡' });
+    const kept = watchCardEdit(page, id);
+    await keep.click();
+    const response = await kept;
+    const editBytes = Buffer.byteLength(response.request().postData()!);
+    expect(response.status(), `認收 ${creationBytes} 位元組，保留 ${editBytes} 位元組`).toBe(200);
+    expect(await response.json()).toEqual({ ...schedule, contentVersion: index + 2 });
+    const { envelope } = response.request().postDataJSON();
+    expect(envelope.ciphertext.length).toBeLessThanOrEqual(originalEnvelope.ciphertext.length);
+    const updated = await decryptFixtureCard(page, id, envelope);
+    expect(updated).toEqual({ ...original, source: { ...original.source, references: [
+      { id: 'summary', fingerprint: updated.source.references[0].fingerprint },
+    ] } });
+    await expect(keep).toHaveCount(0);
+    await back.click();
+  }
+});
+
+test('舊卡片讀取已確認的指紋與缺失引用，下次儲存只寫入單一指紋', async ({ page }) => {
+  const { rowId, requestId } = await startCardGeneration(page);
+  const front = '已有舊格式確認記錄的卡片';
+  const accepted = watchAcceptance(page, 201);
+  const [id] = await acceptCards(page, requestId, [{ front, sources: [rowId, 'summary'] }]);
+  const original = await decryptFixtureCard(page, id, (await accepted).request().postDataJSON().envelope);
+  const [row, summary] = original.source.references;
+  const oldFingerprint = `${row.fingerprint[0] === '0' ? '1' : '0'}${row.fingerprint.slice(1)}`;
+  const legacy = { ...original, source: { ...original.source, references: [
+    { id: rowId, fingerprint: oldFingerprint, checkedFingerprint: row.fingerprint },
+    { ...summary, checkedFingerprint: null },
+  ] } };
+  const nonce = randomBytes(12);
+  const cipher = createCipheriv('aes-256-gcm', Buffer.from(await fixtureKey(page), 'base64'), nonce);
+  cipher.setAAD(Buffer.from(`UtoMind JSON v1\0card:${id}`));
+  const ciphertext = Buffer.concat([cipher.update(JSON.stringify(legacy), 'utf8'), cipher.final(), cipher.getAuthTag()]);
+  const seeded = await page.request.patch(`/api/cards/${id}`, {
+    headers: ownerAt(Date.UTC(2000, 0, 2, 12)),
+    data: { baseVersion: 1, envelope: { format: 1, nonce: nonce.toString('base64url'), ciphertext: ciphertext.toString('base64url') } },
+  });
+  expect(seeded.status()).toBe(200);
+
+  await page.getByRole('textbox', { name: '全篇小結' }).fill('');
+  await page.getByRole('button', { name: /返回筆記列表/ }).click();
+  await page.getByRole('button', { name: '卡庫' }).click();
+  const card = page.getByRole('article', { name: `卡片 ${id.slice(0, 8)}` });
+  await expect(card.getByText(front, { exact: true })).toBeVisible();
+  await expect(card.getByText('卡片更新提醒', { exact: true })).toHaveCount(0);
+  await expect(card.getByText(/暫時無法核對來源/)).toHaveCount(0);
+
+  await card.getByRole('button', { name: '手動改卡' }).click();
+  const saving = watchCardEdit(page, id);
+  await card.getByRole('button', { name: '儲存卡片' }).click();
+  const saved = await saving;
+  expect(saved.status()).toBe(200);
+  const updated = await decryptFixtureCard(page, id, saved.request().postDataJSON().envelope);
+  expect(updated).toEqual({ ...original, source: { ...original.source, references: [
+    row, { id: 'summary', fingerprint: expect.any(String) },
+  ] } });
+  await expect(card.getByRole('button', { name: '手動改卡' })).toBeEnabled();
+});
+
+test('卡片編輯的版本位數與進度重設欄位不會擠掉既有密文額度', async ({ page }) => {
+  const { requestId } = await startCardGeneration(page);
+  const [id] = await acceptCards(page, requestId, [{ front: '編輯大小上限', sources: ['summary'] }]);
+  const now = Date.UTC(2000, 0, 2, 12);
+  const headers = ownerAt(now);
+  const path = `/api/cards/${id}`;
+  // The exact 256 KiB legacy PATCH leaves this much room for opaque ciphertext.
+  const envelope = { format: 1, nonce: 'A'.repeat(16), ciphertext: 'A'.repeat(262_060) };
+  expect(Buffer.byteLength(JSON.stringify({ baseVersion: 1, envelope }))).toBe(262_144);
+  for (let baseVersion = 1; baseVersion <= 10; baseVersion += 1) {
+    const response = await page.request.patch(path, { headers, data: { baseVersion, envelope } });
+    expect(response.status(), `內容底稿版本 ${baseVersion}`).toBe(200);
+  }
+
+  const reset = await page.request.patch(path, { headers, data: { baseVersion: 11, envelope, resetScheduleVersion: 0 } });
+  expect(reset.status()).toBe(200);
+  expect(await reset.json()).toEqual({ id, contentVersion: 12, scheduleVersion: 1, lastReviewedAt: null, dueAt: now });
+
+  const tooLarge = { ...envelope, ciphertext: `${envelope.ciphertext}AA` };
+  const rejected = await page.request.patch(path, { headers, data: { baseVersion: 12, envelope: tooLarge } });
+  expect(rejected.status()).toBe(413);
 });
 
 test('手動改卡可保留併發複習或重設，同張卡的舊底稿不會覆蓋新版', async ({ page }) => {
@@ -472,7 +626,7 @@ test('比對版本後刪除筆記會阻擋舊來源與舊草稿，已認收的�
     await expect(page.getByRole('status')).toContainText('未儲存草稿仍在這裡');
     expect((await page.request.get(notePath, { headers })).status()).toBe(404);
 
-    await device.route(`**${notePath}`, (route) => route.fulfill({ status: 503 }), { times: 1 });
+    await device.route('**/api/notes/snapshot', (route) => route.fulfill({ status: 503 }), { times: 1 });
     await device.getByRole('button', { name: '卡庫' }).click();
     const card = device.getByRole('article', { name: `卡片 ${id.slice(0, 8)}` });
     await expect(card.getByText(/暫時無法核對來源/)).toBeVisible();

@@ -5,13 +5,15 @@ import { contentParts, readStructuredContent, type StructuredContent } from './s
 export type CardSides = Readonly<{ front: StructuredContent; back: StructuredContent }>;
 export type CardReference = Readonly<{
   id: string;
+  /** The comparison value at acceptance or the most recent acknowledgement. */
   fingerprint: string;
-  checkedFingerprint?: string | null;
 }>;
 export type CardSourceReferences = Readonly<{ noteId: string; version: number; references: readonly CardReference[] }>;
 export type CardDocument = CardSides & Readonly<{ schemaVersion: 1; source: CardSourceReferences }>;
 
 export const SUMMARY_REFERENCE_ID = 'summary';
+// Keep the encrypted card size stable if an acknowledged missing reference later reappears.
+export const MISSING_REFERENCE_FINGERPRINT = '-'.repeat(64);
 
 export async function fingerprintCardReference(source: ComparableQuestionContent, id: string): Promise<string | null> {
   const content = id === SUMMARY_REFERENCE_ID ? source.summary : source.rows.find((row) => row.id === id);
@@ -45,17 +47,18 @@ function readSource(value: unknown): CardSourceReferences {
   const references = Array.from(value.references, (reference: unknown): CardReference => {
     if (typeof reference !== 'object' || reference === null
       || !('id' in reference) || (reference.id !== SUMMARY_REFERENCE_ID && !isUuidV4(reference.id)) || ids.has(reference.id)
-      || !('fingerprint' in reference) || !isFingerprint(reference.fingerprint)) {
+      || !('fingerprint' in reference)
+      || (!isFingerprint(reference.fingerprint) && reference.fingerprint !== MISSING_REFERENCE_FINGERPRINT)) {
       throw new Error('Invalid card reference');
     }
     const { id, fingerprint } = reference;
     const checked = 'checkedFingerprint' in reference ? reference.checkedFingerprint : undefined;
     if (Object.keys(reference).length !== (checked === undefined ? 2 : 3)
-      || (checked !== undefined && checked !== null && !isFingerprint(checked))) {
+      || (checked !== undefined && (!isFingerprint(fingerprint) || (checked !== null && !isFingerprint(checked))))) {
       throw new Error('Invalid card reference check');
     }
     ids.add(id);
-    return checked === undefined ? { id, fingerprint } : { id, fingerprint, checkedFingerprint: checked };
+    return { id, fingerprint: checked === null ? MISSING_REFERENCE_FINGERPRINT : checked ?? fingerprint };
   });
   return { noteId: value.noteId, version: value.version, references };
 }
