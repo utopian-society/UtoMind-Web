@@ -3,7 +3,7 @@ import { isUuidV4 } from './cornell';
 
 type WorkspaceChange =
   | { kind: 'note'; id: string; courseId: string; version: number | null }
-  | { kind: 'course'; id: string; version: number }
+  | { kind: 'course'; id: string }
   | { kind: 'cards' }
   | { kind: 'aiSettings'; version: number }
   | { kind: 'reconcile' };
@@ -27,9 +27,8 @@ function readChange(data: unknown): WorkspaceChange | undefined {
       }
       return;
     case 'course':
-      if ('id' in value && isUuidV4(value.id) && 'version' in value && isVersion(value.version)) {
-        return { kind: 'course', id: value.id, version: value.version };
-      }
+    case 'courseDeleted':
+      if ('id' in value && isUuidV4(value.id)) return { kind: 'course', id: value.id };
       return;
     case 'cards': return { kind: 'cards' };
     case 'aiSettings':
