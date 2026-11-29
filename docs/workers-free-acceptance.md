@@ -50,15 +50,15 @@ UTC 13:04 的完整刪課流程後，檢查實際 D1 的 26 門課、114 份筆�
 ## 重現方式
 
 1. 準備有權使用的 **隔離 Workers Free** Worker、獨立 D1、同 zone 的公開 Custom Domain 合成供應商。供應商不回 CORS 標頭；`GET /v1/models` 回固定模型，`POST /v1/chat/completions` 回當次 `requestId`、小結引用代號及逐字摘錄。再準備同 host 不同基底路徑、回 `307` 至 sentinel、回 `422` 和回非 JSON 的路徑。以本機忽略且權限 `0600` 的檔案放合成憑證，用部署設定碼初始化獨立的擁有者。
-2. 在該版本執行 `npm ci`、`npm run build:deploy`。從 `wrangler.toml` 複製驗收設定到 `.env.acceptance.wrangler.json`，指定隔離名稱、Custom Domain 與 `DB` 綁定的驗收庫名／ID；保留 flags、assets、migrations 與 `WORKSPACE_SYNC`。先核對綁定，再執行：
+2. 在該版本執行 `npm ci`、`npm run build:deploy`。從 `wrangler.toml` 複製驗收設定到 `.env.acceptance.wrangler.toml`，指定隔離名稱、Custom Domain 與 `DB` 綁定的驗收庫名／ID；保留 flags、assets、migrations 與 `WORKSPACE_SYNC`。先核對綁定，再執行：
 
    ```sh
    export WRANGLER_SEND_METRICS=false
-   npx --no-install wrangler d1 migrations apply DB --remote -c .env.acceptance.wrangler.json
-   npx --no-install wrangler deploy -c .env.acceptance.wrangler.json \
+   npx --no-install wrangler d1 migrations apply DB --remote -c .env.acceptance.wrangler.toml
+   npx --no-install wrangler deploy -c .env.acceptance.wrangler.toml \
      --secrets-file .dev.vars.acceptance.owner.json \
      --var AI_RELAY_ENABLED:true --var "AI_RELAY_APP_HOSTS:$ACCEPTANCE_HOST"
-   npx --no-install wrangler versions view "$ACCEPTANCE_VERSION" -c .env.acceptance.wrangler.json
+   npx --no-install wrangler versions view "$ACCEPTANCE_VERSION" -c .env.acceptance.wrangler.toml
    ```
 
 3. 對同一驗收網址用兩個獨立瀏覽器設定檔登入。A 建課並更名、完成一份含 LaTeX／清單／表格及勘誤的 Cornell 筆記；B 同步後按課及跨課搜尋。在 A 走手動提示詞和合成供應商兩條路徑，核對每張卡認收前後 B 的卡庫。B 保持舊稿，讓 A 先儲存或刪課；B 的舊請求回 `409` 且草稿可取回。用 Playwright `routeWebSocket` 只扣住 B 收到的通知，關閉連線並恢復傳送，檢查重連後可讀取 D1 新版。測延遲寫入時用請求攔截扣住 B 的 `PUT`，收到 A 的提交結果後才放行，不變動版本欄位。
@@ -68,11 +68,11 @@ UTC 13:04 的完整刪課流程後，檢查實際 D1 的 26 門課、114 份筆�
 
    ```sh
    npx --no-install wrangler d1 insights "$ACCEPTANCE_DB" \
-     -c .env.acceptance.wrangler.json --time-period 1h --sort-by reads --limit 100 --json
+     -c .env.acceptance.wrangler.toml --time-period 1h --sort-by reads --limit 100 --json
    ```
 
    Cloudflare GraphQL 用 `scriptName`、`scriptVersion`、D1 `databaseId`、DO `namespaceId` 及 UTC 時段篩選：`workersInvocationsAdaptive` 取 `requests`、`subrequests`、`errors`、CPU 中位／p99／最大；`d1AnalyticsAdaptiveGroups` 取讀寫查詢與實際列數；`durableObjectsInvocationsAdaptiveGroups` 取請求及狀態，`durableObjectsPeriodicGroups` 取 CPU、active time 及 duration。先關閉測試 Socket，再等平台資料入庫；空結果不是 0。
-7. 同驗收環境已有輔助工具時，可從 worktree 根目錄執行 `cloud-login-smoke.mjs`、`cloud-sync-smoke.mjs`、`cloud-relay-smoke.mjs --public-boundary` 和 `cloud-volume-seed.mjs --measure`／`--due-only`，並使用 `filter-worker-tail.py`、`cloud-metrics.py`。本機正式入口、失敗交易、兩種匯出狀態與草稿回歸：
+7. 從倉庫根目錄執行已納入 Git 的測試，重驗本機正式入口、失敗交易、兩種匯出狀態及草稿。雲端驗收使用的本機輔助腳本不屬於倉庫；新環境可依前六步重做量測。
 
    ```sh
    npm run test:install

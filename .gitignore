@@ -1,9 +1,13 @@
+# Local tickets, verification artifacts, and generated output
+/.scratch/
 /node_modules/
 /.artifacts/
 /target/
 /worker/build/
 /tests/harness/worker/build/
 /web/src/generated/owner-kdf/
+
+# Wrangler state, local configuration, and secrets
 .wrangler/
 .dev.vars*
 .env*
