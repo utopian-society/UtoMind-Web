@@ -1,18 +1,22 @@
 use super::review::schedule_review;
 use super::{Acceptance, CardEdit, ReviewSubmission};
 use crate::courses::CourseMembership;
-use crate::http::Envelope;
 use fsrs::MemoryState;
 use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
 use worker::wasm_bindgen::JsValue;
 use worker::{D1Database, D1Result, Error, Result};
 
 pub(super) struct CardStore(D1Database);
 
-const STORED_CARDS: &str =
-    "SELECT cards.id, due_at, last_reviewed_at, schedule_version, content_version,
-    course_id, cards.envelope, courses.status AS course_status, courses.version AS course_version
-    FROM cards JOIN courses ON courses.id = cards.course_id";
+// D1 can assemble each validated ciphertext envelope with its public metadata.
+// Keep one JSON value per row so large cards don't share a single D1 value limit.
+const STORED_CARDS: &str = "SELECT json_object(
+    'id', cards.id, 'dueAt', cards.due_at, 'lastReviewedAt', cards.last_reviewed_at,
+    'scheduleVersion', cards.schedule_version, 'contentVersion', cards.content_version,
+    'courseId', cards.course_id, 'envelope', json(cards.envelope),
+    'courseStatus', courses.status, 'courseVersion', courses.version
+) AS card_json FROM cards JOIN courses ON courses.id = cards.course_id";
 const REVIEW_GUARD: &str = "id = ?1 AND content_version = ?2 AND schedule_version = ?3 AND due_at <= ?4
     AND EXISTS (SELECT 1 FROM courses WHERE id = cards.course_id AND status = 'active' AND version = ?5)";
 
@@ -38,16 +42,7 @@ pub(super) struct CardMetadata {
 
 #[derive(Deserialize)]
 struct CardRow {
-    #[serde(flatten)]
-    metadata: CardMetadata,
-    envelope: String,
-}
-
-#[derive(Serialize)]
-pub(super) struct StoredCard {
-    #[serde(flatten)]
-    metadata: CardMetadata,
-    envelope: Envelope,
+    card_json: String,
 }
 
 #[derive(Deserialize)]
@@ -87,18 +82,11 @@ impl ReviewRow {
     }
 }
 
-fn read_cards(result: &D1Result) -> Result<Vec<StoredCard>> {
+fn read_cards(result: &D1Result) -> Result<Vec<Box<RawValue>>> {
     result
         .results::<CardRow>()?
         .into_iter()
-        .map(|row| {
-            let envelope = serde_json::from_str(&row.envelope)
-                .map_err(|_| Error::RustError("Invalid stored card envelope".into()))?;
-            Ok(StoredCard {
-                metadata: row.metadata,
-                envelope,
-            })
-        })
+        .map(|row| RawValue::from_string(row.card_json).map_err(Into::into))
         .collect()
 }
 
@@ -107,7 +95,7 @@ impl CardStore {
         Self(database)
     }
 
-    pub async fn list(&self, course_id: Option<&str>) -> Result<Vec<StoredCard>> {
+    pub async fn list(&self, course_id: Option<&str>) -> Result<Vec<Box<RawValue>>> {
         let statement = if let Some(course_id) = course_id {
             self.0
                 .prepare(format!(
@@ -122,7 +110,7 @@ impl CardStore {
         read_cards(&result)
     }
 
-    pub async fn due(&self, now: u64) -> Result<(Vec<StoredCard>, Option<u64>)> {
+    pub async fn due(&self, now: u64) -> Result<(Vec<Box<RawValue>>, Option<u64>)> {
         let results = self
             .0
             .batch(vec![

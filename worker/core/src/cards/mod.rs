@@ -1,17 +1,17 @@
 mod review;
 mod store;
 
-use crate::{VerifiedOwner, WorkspaceChange};
 use crate::courses::{
     COURSE_ID_WRITE_BYTES, COURSE_VERSION_WRITE_BYTES, course_filter, is_course_version,
 };
 use crate::http::{
     ApiResult, Envelope, MAX_SAFE_JS_INTEGER, MAX_VERSION_DIGITS, Problem, is_uuid_v4, read_json,
 };
+use crate::{VerifiedOwner, WorkspaceChange};
 use review::Rating;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
-use store::{CardStore, StoredCard};
+use serde_json::value::RawValue;
+use store::CardStore;
 use worker::{Env, Method, Request, Response};
 
 const CARDS_PATH: &str = "/api/cards";
@@ -62,9 +62,14 @@ struct ReviewSubmission {
 }
 
 #[derive(Serialize)]
+struct CardList {
+    cards: Vec<Box<RawValue>>,
+}
+
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct DueCards {
-    cards: Vec<StoredCard>,
+    cards: Vec<Box<RawValue>>,
     server_now: u64,
     next_due_at: Option<u64>,
 }
@@ -89,7 +94,7 @@ pub(crate) async fn route(
         let cards = CardStore::new(env.d1("DB")?)
             .list(course_id.as_deref())
             .await?;
-        return Ok(Response::from_json(&json!({ "cards": cards }))?);
+        return Ok(Response::from_json(&CardList { cards })?);
     }
     if path == DUE_PATH {
         if request.method() != Method::Get {
