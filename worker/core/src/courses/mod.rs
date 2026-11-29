@@ -42,6 +42,13 @@ struct CourseStatusWrite {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CourseDelete {
+    base_version: u64,
+    membership_version: u64,
+}
+
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CourseMigration {
     id: String,
@@ -118,6 +125,30 @@ pub(crate) async fn route(
         .then_some(course_path)
         .ok_or(Problem::NotFound)?;
     let (course, status) = match request.method() {
+        Method::Get => {
+            let scope = CourseStore::new(env.d1("DB")?)
+                .deletion_scope(id)
+                .await?
+                .ok_or(Problem::NotFound)?;
+            return Ok(Response::from_json(&scope)?);
+        }
+        Method::Delete => {
+            let deletion: CourseDelete =
+                read_json(&mut request, MAX_WRITE_BYTES, Problem::InvalidCourse).await?;
+            if !is_course_version(deletion.base_version)
+                || deletion.membership_version > MAX_SAFE_JS_INTEGER
+            {
+                return Err(Problem::InvalidCourse);
+            }
+            let removed = CourseStore::new(env.d1("DB")?)
+                .remove(id, deletion.base_version, deletion.membership_version)
+                .await?;
+            if !removed {
+                return Err(Problem::CourseChanged);
+            }
+            on_commit(WorkspaceChange::CourseDeleted { id: id.into() });
+            return Ok(Response::empty()?.with_status(204));
+        }
         Method::Put => {
             let write: CourseWrite =
                 read_json(&mut request, MAX_WRITE_BYTES, Problem::InvalidCourse).await?;
@@ -140,7 +171,7 @@ pub(crate) async fn route(
                 .await?;
             (course, 200)
         }
-        _ => return Err(Problem::MethodNotAllowed("PUT, PATCH")),
+        _ => return Err(Problem::MethodNotAllowed("GET, PUT, PATCH, DELETE")),
     };
     let course = course.ok_or(Problem::CourseChanged)?;
     on_commit(WorkspaceChange::Course {

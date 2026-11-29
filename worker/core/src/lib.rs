@@ -16,6 +16,7 @@ pub struct VerifiedOwner;
 #[non_exhaustive]
 pub enum WorkspaceChange {
     Course { id: String, version: u64 },
+    CourseDeleted { id: String },
 }
 
 /// Workspace reads and writes require verified identity before reading the body or binding D1.

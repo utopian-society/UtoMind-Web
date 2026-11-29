@@ -13,6 +13,12 @@ export type CourseExportSnapshot = Readonly<{
   notes: readonly CornellNote[];
   cards: readonly CardSides[];
 }>;
+export type CourseDeletionScope = Readonly<{
+  course: Course & { name: string };
+  membershipVersion: number;
+  noteCount: number;
+  cardCount: number;
+}>;
 
 export interface CourseRepository {
   list(): Promise<Course[]>;
@@ -20,9 +26,15 @@ export interface CourseRepository {
   rename(base: CourseVersion, name: string): Promise<Course>;
   changeStatus(base: Pick<CourseVersion, 'id' | 'version'>, status: CourseStatus): Promise<Course>;
   loadExportSnapshot(id: string, signal?: AbortSignal): Promise<CourseExportSnapshot>;
+  loadDeletionScope(id: string): Promise<CourseDeletionScope | null>;
+  remove(scope: CourseDeletionScope): Promise<void>;
 }
 
 export class CourseChangedError extends Error {}
+
+function isNonNegativeInteger(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
 
 export function readCourseMembership(value: unknown): CourseMembership {
   if (typeof value !== 'object' || value === null
@@ -157,6 +169,39 @@ export function createCourseRepository(
         }),
       ]);
       return { name: course.name, notes, cards };
+    },
+
+    async loadDeletionScope(id) {
+      if (!isUuidV4(id)) throw new Error('Invalid course ID');
+      const response = await requestWorkspace(request, `/api/courses/${id}`);
+      if (response.status === 404) return null;
+      if (!response.ok) throw new Error('Could not read course deletion scope');
+      const result: unknown = await response.json();
+      if (typeof result !== 'object' || result === null || !('course' in result)
+        || !('membershipVersion' in result) || !isNonNegativeInteger(result.membershipVersion)
+        || !('noteCount' in result) || !isNonNegativeInteger(result.noteCount)
+        || !('cardCount' in result) || !isNonNegativeInteger(result.cardCount)) {
+        throw new Error('Invalid course deletion scope');
+      }
+      const course = await readCourse(result.course);
+      if (course.id !== id || course.name === null) throw new Error('Unreadable course in deletion scope');
+      return {
+        course: { ...course, name: course.name },
+        membershipVersion: result.membershipVersion,
+        noteCount: result.noteCount,
+        cardCount: result.cardCount,
+      };
+    },
+
+    async remove({ course: { id, version }, membershipVersion }) {
+      if (!isUuidV4(id)) throw new Error('Invalid course ID');
+      const response = await requestWorkspace(request, `/api/courses/${id}`, {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ baseVersion: version, membershipVersion }),
+      });
+      if (response.status === 409) throw new CourseChangedError();
+      if (response.status !== 204) throw new Error('Could not delete course');
     },
   };
 }

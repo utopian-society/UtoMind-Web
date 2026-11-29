@@ -79,6 +79,29 @@ pub(super) struct CourseSnapshot {
     cards: Vec<StoredCourseContent>,
 }
 
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all(serialize = "camelCase"))]
+struct CourseContents {
+    membership_version: u64,
+    note_count: u64,
+    card_count: u64,
+}
+
+#[derive(Deserialize)]
+struct CourseDeletionRow {
+    #[serde(flatten)]
+    course: CourseRow,
+    #[serde(flatten)]
+    contents: CourseContents,
+}
+
+#[derive(Serialize)]
+pub(super) struct CourseDeletionScope {
+    course: StoredCourse,
+    #[serde(flatten)]
+    contents: CourseContents,
+}
+
 fn read_envelope(stored: &str) -> Result<Envelope> {
     serde_json::from_str(stored)
         .map_err(|_| Error::RustError("Invalid stored course envelope".into()))
@@ -177,6 +200,51 @@ impl CourseStore {
         }))
     }
 
+    pub async fn deletion_scope(&self, id: &str) -> Result<Option<CourseDeletionScope>> {
+        let row: Option<CourseDeletionRow> = self
+            .0
+            .prepare(
+                "SELECT id, status, version, envelope, membership_version,
+                        (SELECT COUNT(*) FROM notes WHERE course_id = ?1) AS note_count,
+                        (SELECT COUNT(*) FROM cards WHERE course_id = ?1) AS card_count
+                   FROM courses WHERE id = ?1",
+            )
+            .bind(&[id.into()])?
+            .first(None)
+            .await?;
+        row.map(|row| {
+            Ok(CourseDeletionScope {
+                course: row.course.into_course()?,
+                contents: row.contents,
+            })
+        })
+        .transpose()
+    }
+
+    pub async fn remove(
+        &self,
+        id: &str,
+        base_version: u64,
+        membership_version: u64,
+    ) -> Result<bool> {
+        // The version guards and the removal of all rows (via the SQL trigger)
+        // execute as one statement. No dependent row can enter after the check.
+        let removed: Option<String> = self
+            .0
+            .prepare(
+                "DELETE FROM courses WHERE id = ?1 AND version = ?2 AND membership_version = ?3
+                 RETURNING id",
+            )
+            .bind(&[
+                id.into(),
+                (base_version as f64).into(),
+                (membership_version as f64).into(),
+            ])?
+            .first(Some("id"))
+            .await?;
+        Ok(removed.is_some())
+    }
+
     pub async fn save(
         &self,
         id: &str,
@@ -187,7 +255,8 @@ impl CourseStore {
             .map_err(|_| Error::RustError("Could not serialize course envelope".into()))?;
         let statement = if base_version == 0 {
             self.0.prepare(
-                "INSERT INTO courses (id, status, version, envelope) VALUES (?1, 'active', 1, ?2)
+                "INSERT INTO courses (id, status, version, envelope)
+                 SELECT ?1, 'active', 1, ?2 WHERE NOT EXISTS (SELECT 1 FROM deleted_course_ids WHERE id = ?1)
                  ON CONFLICT(id) DO NOTHING RETURNING id, status, version, envelope",
             ).bind(&[id.into(), envelope.into()])?
         } else {
@@ -237,14 +306,21 @@ impl CourseStore {
                 self.0
                     .prepare(format!(
                         "INSERT INTO courses (id, status, version, envelope)
-                  SELECT ?1, 'active', 1, ?2 WHERE {LEGACY_CONTENT_EXISTS} RETURNING id"
+                         SELECT ?1, 'active', 1, ?2 WHERE ({LEGACY_CONTENT_EXISTS})
+                         AND NOT EXISTS (SELECT 1 FROM deleted_course_ids WHERE id = ?1) RETURNING id"
                     ))
                     .bind(&[id.into(), envelope.into()])?,
                 self.0
-                    .prepare("UPDATE notes SET course_id = ?1 WHERE course_id IS NULL")
+                    .prepare(
+                        "UPDATE notes SET course_id = ?1 WHERE course_id IS NULL
+                         AND EXISTS (SELECT 1 FROM courses WHERE id = ?1)",
+                    )
                     .bind(&[id.into()])?,
                 self.0
-                    .prepare("UPDATE cards SET course_id = ?1 WHERE course_id IS NULL")
+                    .prepare(
+                        "UPDATE cards SET course_id = ?1 WHERE course_id IS NULL
+                         AND EXISTS (SELECT 1 FROM courses WHERE id = ?1)",
+                    )
                     .bind(&[id.into()])?,
             ])
             .await?;
