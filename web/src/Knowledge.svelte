@@ -5,6 +5,7 @@
   import TodayReview from './TodayReview.svelte';
   import type { AiSettingsRepository } from './lib/ai-settings';
   import type { CardRepository } from './lib/cards';
+  import { downloadCourseMarkdown } from './lib/course-markdown';
   import { CourseChangedError, type Course, type CourseRepository, type CourseStatus } from './lib/courses';
   import type { NoteRepository } from './lib/notes';
 
@@ -25,6 +26,8 @@
   let renaming = $state(false);
   let saving = $state(false);
   let saveError = $state('');
+  let exportingId = $state<string | null>(null);
+  let failedExportId = $state<string | null>(null);
   let courseListRequest = 0;
   const courseById = $derived(new Map(savedCourses.map((course) => [course.id, course])));
   const selected = $derived(selectedId === null ? null : courseById.get(selectedId) ?? null);
@@ -94,6 +97,19 @@
       saveError = error instanceof CourseChangedError
         ? '課程已變更，請重新整理課程後再試。'
         : '無法變更課程狀態，請重試。';
+    }
+  }
+
+  async function exportCourse(id: string) {
+    if (exportingId !== null) return;
+    exportingId = id;
+    failedExportId = null;
+    try {
+      downloadCourseMarkdown(await courses.loadExportSnapshot(id));
+    } catch {
+      failedExportId = id;
+    } finally {
+      exportingId = null;
     }
   }
 
@@ -184,6 +200,10 @@
         {/if}
         {#if selected && !renaming}
           {@const course = selected}
+          <button type="button" class="secondary-button" onclick={() => exportCourse(course.id)}
+            disabled={opening || saving || loading || exportingId !== null}>
+            {exportingId === course.id ? '匯出中…' : '匯出 Markdown'}
+          </button>
           {#if course.status === 'active'}
             <button type="button" class="secondary-button" onclick={() => editName(course)} disabled={opening || saving || loading}>更改課名</button>
           {/if}
@@ -194,6 +214,7 @@
       {/snippet}
       {#snippet management()}
         {#if renaming}{@render nameForm()}{/if}
+        {#if failedExportId === selected?.id}<p role="alert">無法匯出完整的課程 Markdown，請重試。</p>{/if}
         {#if !renaming && saveError}
           <p role="alert">{saveError}</p>
           <button type="button" class="secondary-button" onclick={refreshCourses} disabled={saving || loading}>重新整理課程</button>
