@@ -1,4 +1,4 @@
 import { mount } from 'svelte';
-import App from './App.svelte';
+import OwnerApp from './OwnerApp.svelte';
 
-mount(App, { target: document.getElementById('app')! });
+mount(OwnerApp, { target: document.getElementById('app')! });

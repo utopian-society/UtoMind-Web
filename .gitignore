@@ -3,6 +3,7 @@
 /target/
 /worker/build/
 /tests/harness/worker/build/
+/web/src/generated/owner-kdf/
 .wrangler/
 .dev.vars*
 .env*

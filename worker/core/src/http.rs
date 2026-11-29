@@ -71,6 +71,7 @@ pub(crate) type ApiResult<T> = std::result::Result<T, Problem>;
 #[derive(Clone, Copy)]
 pub(crate) enum Problem {
     Unauthorized,
+    Forbidden,
     NotFound,
     MethodNotAllowed(&'static str),
     InvalidEnvelope,
@@ -85,6 +86,7 @@ pub(crate) enum Problem {
     CardAlreadyExists,
     CardChanged,
     CourseChanged,
+    OwnerAlreadyInitialized,
     ReviewUnavailable,
     Ai(crate::ai_relay::Failure),
     Internal,
@@ -101,6 +103,7 @@ impl Problem {
     pub fn into_response(self) -> Result<Response> {
         let (status, code) = match self {
             Self::Unauthorized => (401, "unauthorized"),
+            Self::Forbidden => (403, "forbidden"),
             Self::NotFound => (404, "not_found"),
             Self::MethodNotAllowed(_) => (405, "method_not_allowed"),
             Self::InvalidEnvelope => (400, "invalid_envelope"),
@@ -115,6 +118,7 @@ impl Problem {
             Self::CardAlreadyExists => (409, "card_already_exists"),
             Self::CardChanged => (409, "card_changed"),
             Self::CourseChanged => (409, "course_changed"),
+            Self::OwnerAlreadyInitialized => (409, "owner_already_initialized"),
             Self::ReviewUnavailable => (409, "review_unavailable"),
             Self::Ai(failure) => return failure.into_response(),
             Self::Internal => (500, "internal_error"),
@@ -125,4 +129,13 @@ impl Problem {
         }
         Ok(response)
     }
+}
+
+pub(crate) fn respond_no_store(result: ApiResult<Response>) -> Result<Response> {
+    let mut response = match result {
+        Ok(response) => response,
+        Err(problem) => problem.into_response()?,
+    };
+    response.headers_mut().set("Cache-Control", "no-store")?;
+    Ok(response)
 }
