@@ -167,7 +167,7 @@ test('整個 LaTeX 公式可標記，補漏不須選取而且會隨筆記列出�
   const toolbar = page.getByRole('group', { name: '內容工具列' });
   await toolbar.getByRole('button', { name: '插入 LaTeX' }).click();
   await toolbar.getByRole('button', { name: '空白公式' }).click();
-  const formula = page.getByRole('textbox', { name: '回想作答 · LaTeX 2' });
+  const formula = page.getByRole('textbox', { name: '回想作答 · LaTeX', exact: true });
   await formula.fill(original);
   await page.getByRole('button', { name: '確認作答' }).click();
   const markFormula = page.getByRole('button', { name: '標記整個公式' });
@@ -183,11 +183,12 @@ test('整個 LaTeX 公式可標記，補漏不須選取而且會隨筆記列出�
   const id = await confirmAndSave(page);
   const saved = await loadSavedNote(page, id);
   expect((await getQuestionSource(saved))?.rows[0]).toMatchObject({
-    recall: [{ type: 'formula', latex: replacement }],
+    recall: [{ type: 'paragraph', inlines: [{ type: 'formula', latex: replacement, display: 'inline' }] }],
     supplements: [supplement],
   });
   expect(getNoteSearchFields(saved.document)).toEqual(expect.arrayContaining([original, replacement, supplement]));
   await page.getByRole('button', { name: '闔書回想', exact: true }).click();
+  await page.getByRole('button', { name: '編輯公式', exact: true }).click();
   await expect(formula).toHaveValue(original);
 });
 

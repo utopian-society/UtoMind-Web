@@ -14,7 +14,7 @@ export const cornellSteps = ['questions', 'recall', 'review', 'summary'] as cons
 export type CornellStep = typeof cornellSteps[number];
 
 export type CornellNote = Readonly<{
-  schemaVersion: 4;
+  schemaVersion: 5;
   title: string;
   name: string;
   step: CornellStep;
@@ -30,7 +30,7 @@ export function newCornellRow(): CornellRow {
 
 export function newCornellNote(): CornellNote {
   return {
-    schemaVersion: 4, title: '', name: '', step: 'questions', rows: [newCornellRow()],
+    schemaVersion: 5, title: '', name: '', step: 'questions', rows: [newCornellRow()],
     summary: [newContentBlock('paragraph')], confirmation: null,
   };
 }
@@ -50,8 +50,8 @@ function isConfirmation(value: unknown): value is string {
     : parts.length === 2 && isUuidV4(parts[0]) && isSha256Hex(parts[1]);
 }
 
-function readField(value: unknown, version: 1 | 2 | 3 | 4): StructuredContent {
-  if (version !== 1) return readStructuredContent(value);
+function readField(value: unknown, version: 1 | 2 | 3 | 4 | 5): StructuredContent {
+  if (version !== 1) return readStructuredContent(value, version === 5);
   if (typeof value !== 'string') throw new Error('Invalid Cornell text field');
   // Keep all original text, with the same scoped ID on each read even before the first edit.
   return [{ id: 'legacy-paragraph', type: 'paragraph', text: value }];
@@ -102,7 +102,7 @@ export function readCornellNote(value: unknown): CornellNote {
   let title = '';
   let name = '';
   let step: CornellStep | undefined;
-  if (version === 4) {
+  if (version >= 4) {
     if (!('title' in value) || typeof value.title !== 'string'
       || !('name' in value) || typeof value.name !== 'string' || Object.keys(value).length !== 7
       || !('step' in value) || !isCornellStep(value.step)) {
@@ -139,7 +139,7 @@ export function readCornellNote(value: unknown): CornellNote {
   });
 
   return {
-    schemaVersion: 4, title, name, step: step ?? (confirmation === null ? 'questions' : 'summary'),
+    schemaVersion: 5, title, name, step: step ?? (confirmation === null ? 'questions' : 'summary'),
     rows, summary: readField(value.summary, version), confirmation,
   };
 }
@@ -148,6 +148,6 @@ function isCornellStep(value: unknown): value is CornellStep {
   return cornellSteps.some((step) => step === value);
 }
 
-function isNoteSchemaVersion(value: unknown): value is 1 | 2 | 3 | 4 {
-  return value === 1 || value === 2 || value === 3 || value === 4;
+function isNoteSchemaVersion(value: unknown): value is 1 | 2 | 3 | 4 | 5 {
+  return value === 1 || value === 2 || value === 3 || value === 4 || value === 5;
 }

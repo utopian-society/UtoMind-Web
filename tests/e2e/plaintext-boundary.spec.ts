@@ -42,7 +42,8 @@ test('公式、清單與表格可加密儲存、重開並再編輯，明文留�
   const toolbar = page.getByRole('group', { name: '內容工具列' });
   await toolbar.getByRole('button', { name: '插入 LaTeX' }).click();
   await toolbar.getByRole('button', { name: '空白公式' }).click();
-  const formula = page.getByRole('textbox', { name: '回想作答 · LaTeX 2' });
+  const formula = page.getByRole('textbox', { name: '回想作答 · LaTeX', exact: true });
+  const editFormula = page.getByRole('button', { name: '編輯公式', exact: true });
   const preview = page.locator('[data-content-formula]');
   const fraction = preview.locator('math mfrac');
   await expect(formula).toBeFocused();
@@ -51,8 +52,10 @@ test('公式、清單與表格可加密儲存、重開並再編輯，明文留�
   await expect(preview.locator('.fixture-formula-class')).toHaveCount(0);
   await formula.fill(latex);
   await expect(fraction).toHaveText('2134');
+  const formulaId = await formula.getAttribute('data-content-latex-id');
+  expect(formulaId).toBeTruthy();
   await toolbar.getByRole('button', { name: '插入清單' }).click();
-  const list = page.getByRole('list', { name: '回想作答 · 清單 3' });
+  const list = page.getByRole('list', { name: '回想作答 · 清單 2' });
   const firstEntry = list.getByRole('textbox', { name: '清單項目 1' });
   const secondEntry = list.getByRole('textbox', { name: '清單項目 2' });
   await expect(firstEntry).toBeFocused();
@@ -60,7 +63,7 @@ test('公式、清單與表格可加密儲存、重開並再編輯，明文留�
   await page.getByRole('button', { name: '新增清單項目' }).click();
   await secondEntry.fill(secondItem);
   await toolbar.getByRole('button', { name: '插入表格' }).click();
-  const table = page.getByRole('table', { name: '回想作答 · 表格 4' });
+  const table = page.getByRole('table', { name: '回想作答 · 表格 3' });
   const topCell = table.getByRole('textbox', { name: '第 1 列第 1 欄' });
   const bottomCell = table.getByRole('textbox', { name: '第 3 列第 3 欄' });
   await expect(topCell).toBeFocused();
@@ -81,6 +84,7 @@ test('公式、清單與表格可加密儲存、重開並再編輯，明文留�
   const open = page.getByRole('button', { name: `開啟 Cornell 筆記 ${name}` });
   await back.click();
   await open.click();
+  await editFormula.click();
   await expect(formula).toHaveValue(latex);
   await expect(fraction).toHaveText('2134');
   await expect(list.getByRole('listitem')).toHaveCount(2);
@@ -119,12 +123,15 @@ test('公式、清單與表格可加密儲存、重開並再編輯，明文留�
   decipher.setAuthTag(cipherBytes.subarray(-16));
   const document = JSON.parse(Buffer.concat([decipher.update(cipherBytes.subarray(0, -16)), decipher.final()]).toString('utf8'));
   expect(document).toMatchObject({
-    schemaVersion: 4, title, name, step: 'recall',
+    schemaVersion: 5, title, name, step: 'recall',
     rows: [{
       cue: [{ type: 'paragraph', text: cue }],
       recall: [
-        { type: 'paragraph', text: recall },
-        { type: 'formula', latex: editedLatex },
+        { type: 'paragraph', inlines: [
+          { type: 'text', text: recall },
+          { id: formulaId, type: 'formula', latex: editedLatex, display: 'inline' },
+          { type: 'text', text: '' },
+        ] },
         { type: 'list', items: [{ text: listItem }, { id: textIds[0], text: editedItem }] },
         { type: 'table', rows: [
           [{ text: tableLabel }, { text: '' }, { text: '' }],
@@ -138,6 +145,7 @@ test('公式、清單與表格可加密儲存、重開並再編輯，明文留�
 
   await back.click();
   await open.click();
+  await editFormula.click();
   await expect(formula).toHaveValue(editedLatex);
   await expect(fraction).toHaveText('3455');
   await expect(firstEntry).toHaveValue(listItem);

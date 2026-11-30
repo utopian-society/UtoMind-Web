@@ -1,13 +1,21 @@
 import { sha256Json } from './content-crypto';
 import type { CornellNote, CornellRow } from './cornell';
 import type { SavedNote } from './notes';
-import { contentParts, textareaText, type ContentSelection, type StructuredContent } from './structured-content';
+import {
+  contentInlines, contentParts, textareaText, type ContentBody, type ContentFormula, type ContentSelection,
+  type ContentTextSplit, type StructuredContent,
+} from './structured-content';
+
+type QuestionInline = Readonly<{ type: 'text'; text: string }> | Omit<ContentFormula, 'id'>;
+type QuestionInlines = Readonly<{ inlines: readonly QuestionInline[] }>;
+type QuestionBody = string | QuestionInlines;
 
 export type QuestionBlock =
   | Readonly<{ type: 'paragraph'; text: string }>
+  | (Readonly<{ type: 'paragraph' }> & QuestionInlines)
   | Readonly<{ type: 'formula'; latex: string }>
-  | Readonly<{ type: 'list'; items: readonly string[] }>
-  | Readonly<{ type: 'table'; rows: readonly (readonly string[])[] }>;
+  | Readonly<{ type: 'list'; items: readonly QuestionBody[] }>
+  | Readonly<{ type: 'table'; rows: readonly (readonly QuestionBody[])[] }>;
 
 type QuestionRow = Readonly<{
   id: string;
@@ -79,6 +87,34 @@ export function unresolvedCorrections(row: CornellRow): ReadonlySet<string> {
   return locateCorrections(row).unresolved;
 }
 
+export function relocateSplitCorrections(row: CornellRow, split: ContentTextSplit): CornellRow['corrections'] {
+  return row.corrections.map((correction) => {
+    const { selection } = correction;
+    if (selection?.type !== 'text' || selection.id !== split.id || selection.source !== split.source) return correction;
+    const before = selection.end <= split.offset;
+    if (!before && selection.start < split.offset) return correction;
+
+    const part = before ? split.before : split.after;
+    const offset = before ? 0 : split.offset;
+    return { ...correction, selection: {
+      ...selection, id: part.id, source: textareaText(part.text), start: selection.start - offset, end: selection.end - offset,
+    } };
+  });
+}
+
+function bodyPassages(body: QuestionBody): readonly string[] {
+  return typeof body === 'string' ? [body] : body.inlines.map((part) => part.type === 'text' ? part.text : part.latex);
+}
+
+export function questionPassages(block: QuestionBlock): readonly string[] {
+  switch (block.type) {
+    case 'paragraph': return bodyPassages('text' in block ? block.text : block);
+    case 'formula': return [block.latex];
+    case 'list': return block.items.flatMap(bodyPassages);
+    case 'table': return block.rows.flatMap((row) => row.flatMap(bodyPassages));
+  }
+}
+
 function questionField(content: StructuredContent, corrections?: Map<string, LocatedCorrection[]>): QuestionBlock[] {
   function corrected(id: string, source: string): string {
     const matches = corrections?.get(id);
@@ -89,23 +125,50 @@ function questionField(content: StructuredContent, corrections?: Map<string, Loc
       : result.slice(0, selection.start) + text + result.slice(selection.end), textareaText(source));
   }
 
+  function body(entry: ContentBody): QuestionBody {
+    if ('text' in entry) return corrected(entry.id, entry.text);
+    const inlines: QuestionInline[] = [];
+    let text = '';
+    for (const part of contentInlines(entry)) {
+      if (part.type === 'text') {
+        text += corrected(part.id, part.text);
+        continue;
+      }
+      const latex = corrected(part.id, part.latex);
+      if (!hasText(latex)) continue;
+      if (text) inlines.push({ type: 'text', text });
+      inlines.push({ type: 'formula', latex, display: part.display });
+      text = '';
+    }
+    if (inlines.length === 0) return text;
+    if (text) inlines.push({ type: 'text', text });
+    return { inlines };
+  }
+
+  const hasBody = (value: QuestionBody) => typeof value === 'string' ? hasText(value) : true;
   return content.flatMap((block): QuestionBlock[] => {
     switch (block.type) {
       case 'paragraph': {
-        const text = corrected(block.id, block.text);
-        return hasText(text) ? [{ type: 'paragraph', text }] : [];
+        const value = body(block);
+        if (typeof value === 'string') return hasText(value) ? [{ type: 'paragraph', text: value }] : [];
+        const [part] = value.inlines;
+        // A standalone display formula and an equivalent formula-only paragraph have the same saved signature.
+        if (value.inlines.length === 1 && part.type === 'formula' && part.display === 'display') {
+          return [{ type: 'formula', latex: part.latex }];
+        }
+        return [{ type: 'paragraph', ...value }];
       }
       case 'formula': {
         const latex = corrected(block.id, block.latex);
         return hasText(latex) ? [{ type: 'formula', latex }] : [];
       }
       case 'list': {
-        const items = block.items.map(({ id, text }) => corrected(id, text)).filter(hasText);
+        const items = block.items.map(body).filter(hasBody);
         return items.length > 0 ? [{ type: 'list', items }] : [];
       }
       case 'table': {
-        const rows = block.rows.map((row) => row.map(({ id, text }) => corrected(id, text)));
-        return rows.some((row) => row.some(hasText)) ? [{ type: 'table', rows }] : [];
+        const rows = block.rows.map((row) => row.map(body));
+        return rows.some((row) => row.some(hasBody)) ? [{ type: 'table', rows }] : [];
       }
     }
   });
@@ -157,13 +220,25 @@ function questionContent(document: CornellNote): QuestionContent | null {
   };
 }
 
+function comparableOriginal(content: StructuredContent): StructuredContent {
+  return content.map((block) => {
+    if (block.type !== 'paragraph' || !('inlines' in block)) return block;
+    const parts = block.inlines.filter((part) => part.type === 'formula' || part.text !== '');
+    const [part] = parts;
+    // An owner may have already acknowledged this unresolved row in its old format.
+    return parts.length === 1 && part.type === 'formula' && part.display === 'display'
+      ? { id: part.id, type: 'formula', latex: part.latex }
+      : block;
+  });
+}
+
 /** Compare saved references independently, even when the note is not ready for generation. */
 export function getComparableQuestionContent(document: CornellNote): ComparableQuestionContent {
   const { rows } = inspectCornellNote(document);
   return {
     rows: rows.filter(({ review }) => !review.blank).map(({ row, review, byTarget }) =>
       review.unfilled || review.unresolved.size > 0
-        ? { id: row.id, unresolved: row }
+        ? { id: row.id, unresolved: { ...row, cue: comparableOriginal(row.cue), recall: comparableOriginal(row.recall) } }
         : questionRow(row, byTarget)),
     summary: questionField(document.summary),
   };
@@ -202,7 +277,7 @@ export async function getQuestionSource(note: SavedNote): Promise<QuestionSource
 
 /** Each entry can be matched independently; the original recall is still searchable. */
 export function getNoteSearchFields(document: CornellNote): string[] {
-  const fields = (content: StructuredContent) => contentParts(content).map(({ source }) => source);
+  const fields = (content: StructuredContent) => questionField(content).flatMap(questionPassages);
   return [
     ...document.rows.flatMap((row) => [...fields(row.cue), ...fields(row.recall), ...row.corrections.map(({ text }) => text)]),
     ...fields(document.summary),

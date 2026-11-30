@@ -4,13 +4,13 @@
   import ContentToolbar from './ContentToolbar.svelte';
   import RecallReview from './RecallReview.svelte';
   import { createNoteAutosave, type SaveStatus } from './lib/autosave';
-  import { insertContentBlock, type ContentInsertion } from './lib/content-editor';
+  import { insertContentAtCursor, type ContentActivation, type ContentInsertion } from './lib/content-editor';
   import { cornellSteps, newCornellRow, type CornellNote, type CornellRow, type CornellStep } from './lib/cornell';
-  import { confirmCornellNote, reviewCornellNote, reviseCornellNote } from './lib/cornell-review';
+  import { confirmCornellNote, relocateSplitCorrections, reviewCornellNote, reviseCornellNote } from './lib/cornell-review';
   import { CourseChangedError, type Course, type CourseReference } from './lib/courses';
   import { noteDraftCapture, type NoteDraft, type RegisterNoteDraft } from './lib/note-draft';
   import { NotesRequestError, type NoteRepository, type SavedNote } from './lib/notes';
-  import type { StructuredContent } from './lib/structured-content';
+  import type { ContentTextSplit, StructuredContent } from './lib/structured-content';
   import { getWorkspaceChanges } from './lib/workspace-sync';
 
   let { initial, courseLabel, currentCourse, notes, onclose, ongraduate, cardGeneration, onrestore, reconcileOnOpen = false }: {
@@ -57,7 +57,7 @@
   let stepHeading = $state<HTMLHeadingElement>();
 
   type ContentFieldAddress = { rowId: string; field: 'cue' | 'recall' } | { field: 'summary' };
-  type ContentTarget = ContentFieldAddress & { blockId?: string };
+  type ContentTarget = ContentFieldAddress & ContentActivation;
   const fieldLabels = { cue: '提示題', recall: '回想作答', summary: '全篇小結' };
   const fieldHints = { cue: '在這裡寫一個提示題…', recall: '在這裡寫下你的回想作答…', summary: '整理這篇筆記的重點…' };
   let focusedField = $state<ContentTarget>();
@@ -242,11 +242,14 @@
     }
   }
 
-  function editField(address: ContentFieldAddress, content: StructuredContent) {
+  function editField(address: ContentFieldAddress, content: StructuredContent, split?: ContentTextSplit) {
     if (address.field === 'summary') {
       edit({ ...document, summary: content });
     } else {
-      const rows = document.rows.map((row) => row.id === address.rowId ? { ...row, [address.field]: content } : row);
+      const rows = document.rows.map((row) => row.id === address.rowId ? {
+        ...row, [address.field]: content,
+        corrections: address.field === 'recall' && split ? relocateSplitCorrections(row, split) : row.corrections,
+      } : row);
       edit({ ...document, rows });
     }
   }
@@ -275,7 +278,7 @@
       : `[data-note-row-id="${address.rowId}"] [data-note-field="${address.field}"]`;
     const field = editor?.querySelector<HTMLElement>(selector);
     if (content && field) {
-      void insertContentBlock(field, content, address.blockId, insertion, (next) => editField(address, next));
+      void insertContentAtCursor(field, content, address, insertion, (next, split) => editField(address, next, split));
     }
   }
 
@@ -450,9 +453,10 @@
     <ContentField
       label={fieldLabels[address.field]}
       {content}
+      inlineFormulas
       placeholder={editable ? fieldHints[address.field] : undefined}
       onedit={editable ? (next) => editField(address, next) : undefined}
-      onactivate={editable ? (blockId) => focusedField = { ...address, blockId } : undefined}
+      onactivate={editable ? (blockId, input) => focusedField = { ...address, blockId, input } : undefined}
     />
   </div>
 {/snippet}

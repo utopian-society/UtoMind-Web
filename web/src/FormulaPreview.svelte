@@ -2,8 +2,8 @@
   import { render } from 'katex';
   import 'katex/dist/katex.min.css';
 
-  let { latex }: { latex: string } = $props();
-  let output: HTMLDivElement;
+  let { latex, displayMode = true }: { latex: string; displayMode?: boolean } = $props();
+  let output: HTMLSpanElement;
 
   $effect(() => {
     if (!latex.trim()) {
@@ -12,15 +12,16 @@
     }
     try {
       // Keep HTML and external-resource commands disabled for stored and typed formulas.
-      render(latex, output, { displayMode: true, trust: false, strict: 'ignore', maxExpand: 1_000, maxSize: 20 });
+      render(latex, output, { displayMode, trust: false, strict: 'ignore', maxExpand: 1_000, maxSize: 20 });
     } catch {
       output.textContent = latex;
     }
   });
 </script>
 
-<div class="formula" data-content-formula bind:this={output} hidden={!latex.trim()}></div>
+<span class="formula" class:display={displayMode} data-content-formula bind:this={output} hidden={!latex.trim()}></span>
 
 <style>
-  .formula { min-width: 0; overflow-x: auto; white-space: pre-wrap; }
+  .formula:not([hidden]) { display: inline-block; max-width: 100%; overflow-x: auto; white-space: pre-wrap; vertical-align: middle; }
+  .formula.display:not([hidden]) { display: block; min-width: 0; }
 </style>

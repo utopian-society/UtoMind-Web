@@ -3,7 +3,7 @@ import {
 } from './card-content';
 import { changedCardReferences } from './card-source-check';
 import { NotebookChangedError } from './cards';
-import { getQuestionSource, type QuestionBlock, type QuestionSource } from './cornell-review';
+import { getQuestionSource, questionPassages, type QuestionSource } from './cornell-review';
 import { CourseChangedError, type CourseReference } from './courses';
 import type { NoteRepository } from './notes';
 
@@ -72,7 +72,7 @@ export function formatCardPrompt(source: CardSource): string {
     'requestId 必須和範例完全相同。沒有適合的問答時，保留 requestId 並回覆空的 cards 陣列。',
     'front 與 back 都是非空的內容區塊陣列，可用以下格式，不要加其他欄位：',
     '{"type":"paragraph","text":"文字"}、{"type":"formula","latex":"LaTeX"}、{"type":"list","items":["項目"]}、{"type":"table","rows":[["儲存格"]]}（每列表格欄數相同）。不使用 HTML。',
-    'sources 至少列出一處實際取材的筆記列代號或小結代號「summary」，不可重複。每處附上 quote：從該處已更正的作答、補漏或小結逐字摘錄一小段，不跨段落、公式、清單項目、表格儲存格或補漏；不可引用提示題。',
+    'sources 至少列出一處實際取材的筆記列代號或小結代號「summary」，不可重複。每處附上 quote：從該處已更正的作答、補漏或小結逐字摘錄一小段，不跨段落、公式、清單項目、表格儲存格或補漏，也不可引用提示題。若內容有 inlines，只摘錄其中單一 text 或 latex 的值。',
     '',
     '出題依據：',
     JSON.stringify(evidence, null, 2),
@@ -103,23 +103,14 @@ function readReplySide(value: unknown) {
   return readCardSide(blocks);
 }
 
-function questionText(block: QuestionBlock): readonly string[] {
-  switch (block.type) {
-    case 'paragraph': return [block.text];
-    case 'formula': return [block.latex];
-    case 'list': return block.items;
-    case 'table': return block.rows.flat();
-  }
-}
-
 export function cardSourceOptions(source: QuestionSource): CardSourceOption[] {
   return [
     ...source.rows.map(({ id, cue, recall, supplements }) => ({
       id,
-      label: `筆記列 · ${cue.flatMap(questionText).join(' · ')}`,
-      passages: [...recall.flatMap(questionText), ...supplements],
+      label: `筆記列 · ${cue.flatMap(questionPassages).join(' · ')}`,
+      passages: [...recall.flatMap(questionPassages), ...supplements],
     })),
-    { id: SUMMARY_REFERENCE_ID, label: '小結', passages: source.summary.flatMap(questionText) },
+    { id: SUMMARY_REFERENCE_ID, label: '小結', passages: source.summary.flatMap(questionPassages) },
   ].map((option) => ({ ...option, passages: option.passages.filter((part) => part.trim()) }))
     .filter(({ passages }) => passages.length > 0);
 }

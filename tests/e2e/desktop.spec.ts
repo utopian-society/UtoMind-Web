@@ -130,7 +130,7 @@ test('可從 LaTeX 符號下拉表建立公式，並在原公式的游標位置�
   await toggle.click();
   await expect(palette).toBeVisible({ timeout: 2500 });
   await palette.getByRole('button', { name: 'α（阿爾法）' }).click();
-  const formula = page.getByRole('textbox', { name: '回想作答 · LaTeX 2', exact: true });
+  const formula = page.getByRole('textbox', { name: '回想作答 · LaTeX', exact: true });
   await expect(formula).toBeFocused();
   await expect(page.locator('math')).toContainText('α');
 

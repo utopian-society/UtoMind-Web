@@ -26,7 +26,7 @@ test('下載課程最新已存的完整筆記，保留各種區塊並將輸入�
   const recall = '3 × 4 = 15\n1. 這是文字\n![教材](https://example.invalid/book.png)\n<em>字面內容</em>';
   const latex = '\\frac{21}{34}\n```\n下行原式';
   const correctedLatex = '\\frac{21}{35} = \\frac{3}{5}';
-  const note: CornellNote = {
+  const note: Omit<CornellNote, 'schemaVersion'> & { schemaVersion: 4 } = {
     schemaVersion: 4, title, name: displayName, step: 'summary', confirmation: null,
     rows: [{
       id: randomUUID(), cue: [{ id: 'cue', type: 'paragraph', text: '三組四個有幾個？' }],

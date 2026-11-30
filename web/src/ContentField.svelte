@@ -2,21 +2,26 @@
   import { tick } from 'svelte';
   import FormulaPreview from './FormulaPreview.svelte';
   import {
-    newContentBlock, newContentText, selectedContent, type ContentBlock, type ContentList, type ContentSelection,
-    type ContentTable, type StructuredContent,
+    findContentFormula, newContentBlock, newContentText, replaceContentBody, replaceContentFormula, selectedContent,
+    type ContentBlock, type ContentBody, type ContentFormula, type ContentList, type ContentSelection, type ContentTable,
+    type StructuredContent,
   } from './lib/structured-content';
 
-  let { label, content, placeholder, onedit, onactivate, onmark }: {
+  let { label, content, placeholder, inlineFormulas = false, onedit, onactivate, onmark }: {
     label: string;
     content: StructuredContent;
     placeholder?: string;
     onedit?: (next: StructuredContent) => void;
-    onactivate?: (blockId: string) => void;
+    inlineFormulas?: boolean;
+    onactivate?: (blockId: string, input?: HTMLTextAreaElement) => void;
     onmark?: (selection: ContentSelection) => void;
   } = $props();
   let field: HTMLDivElement;
   let selectionInput: HTMLTextAreaElement | undefined;
   let selectionError = $state('');
+  let editingFormulaId = $state<string>();
+  let latexInput = $state<HTMLTextAreaElement>();
+  const editingFormula = $derived(editingFormulaId ? findContentFormula(content, editingFormulaId) : null);
 
   function markText() {
     const id = selectionInput?.dataset.contentTextId;
@@ -34,6 +39,40 @@
 
   function replaceBlock(next: ContentBlock) {
     onedit?.(content.map((block) => block.id === next.id ? next : block));
+  }
+
+  function replaceBody(block: ContentBlock, body: ContentBody) {
+    replaceBlock(replaceContentBody(block, body));
+  }
+
+  async function openFormula(id: string) {
+    editingFormulaId = id;
+    await tick();
+    latexInput?.focus();
+  }
+
+  async function closeFormula() {
+    const id = editingFormulaId;
+    editingFormulaId = undefined;
+    await tick();
+    field.querySelector<HTMLButtonElement>(`button[data-edit-formula-id="${id}"]`)?.focus();
+  }
+
+  function editFormula(change: Partial<Pick<ContentFormula, 'latex' | 'display'>>) {
+    if (editingFormula) onedit?.(replaceContentFormula(content, editingFormula, { ...editingFormula.formula, ...change }));
+  }
+
+  async function removeFormula() {
+    if (!editingFormula) return;
+    onedit?.(replaceContentFormula(content, editingFormula, null));
+    editingFormulaId = undefined;
+    await tick();
+    field.querySelector<HTMLTextAreaElement>('textarea[data-content-text-id]')?.focus();
+  }
+
+  function markFormula({ id, latex }: Pick<ContentFormula, 'id' | 'latex'>) {
+    selectionError = '';
+    onmark?.({ id, type: 'formula', source: latex });
   }
 
   async function focusText(id: string) {
@@ -58,13 +97,6 @@
     void focusText(item.id);
   }
 
-  function editCell(block: ContentTable, rowIndex: number, cellId: string, text: string) {
-    const rows = block.rows.map((row, index) => index === rowIndex
-      ? row.map((cell) => cell.id === cellId ? { ...cell, text } : cell)
-      : row);
-    replaceBlock({ ...block, rows });
-  }
-
   function addTableRow(block: ContentTable) {
     const row = block.rows[0].map(() => newContentText());
     replaceBlock({ ...block, rows: [...block.rows, row] });
@@ -78,9 +110,11 @@
   }
 </script>
 
-{#snippet textEditor(name: string, value: string, oninput: (text: string) => void, textId?: string, hint?: string)}
+{#snippet textEditor(name: string, value: string, oninput: (text: string) => void, textId?: string, hint?: string, mixed = false)}
   <textarea
     data-content-text-id={textId}
+    class:mixed
+    rows={mixed ? 1 : undefined}
     aria-label={name}
     placeholder={hint}
     {value}
@@ -94,54 +128,85 @@
   ></textarea>
 {/snippet}
 
+{#snippet formulaPreview(formula: ContentFormula)}
+  <span class="formula-part" class:own-line={formula.display === 'display'} data-content-formula-id={formula.id}>
+    {#if onedit}
+      <button type="button" class="formula-button" aria-label="編輯公式" aria-expanded={editingFormulaId === formula.id}
+        data-edit-formula-id={formula.id} onclick={() => openFormula(formula.id)}>
+        <FormulaPreview latex={formula.latex} displayMode={formula.display === 'display'} />
+        {#if !formula.latex.trim()}空白公式{/if}
+      </button>
+    {:else}
+      <FormulaPreview latex={formula.latex} displayMode={formula.display === 'display'} />
+      {#if onmark}
+        <button type="button" class="edit-control" disabled={!formula.latex.trim()} onclick={() => markFormula(formula)}>標記整個公式</button>
+      {/if}
+    {/if}
+  </span>
+{/snippet}
+
+{#snippet textBody(name: string, body: ContentBody, replace: (next: ContentBody) => void, hint?: string)}
+  {#if 'inlines' in body}
+    <div class="content-text">
+      {#each body.inlines as part, index (part.id)}
+        {#if part.type === 'text'}
+          {#if onedit || onmark}
+            {@const run = body.inlines.slice(0, index).filter((entry) => entry.type === 'text').length + 1}
+            {@render textEditor(run === 1 ? name : `${name} · 文字段 ${run}`, part.text,
+              (text) => replace({ id: body.id, inlines: body.inlines.map((entry) => entry.id === part.id ? { ...part, text } : entry) }),
+              part.id, undefined, true)}
+          {:else}
+            <span data-content-text-id={part.id}>{part.text}</span>
+          {/if}
+        {:else}
+          {@render formulaPreview(part)}
+        {/if}
+      {/each}
+    </div>
+  {:else if onedit || onmark}
+    {@render textEditor(name, body.text, (text) => replace({ id: body.id, text }), body.id, hint)}
+  {:else}
+    <span class="content-text" data-content-text-id={body.id}>{body.text}</span>
+  {/if}
+{/snippet}
+
 <div class="content-field" bind:this={field}>
   <div class="content-label">{label}</div>
   {#each content as block, index (block.id)}
-    <div class="content-block" data-content-block-id={block.id} data-content-block-type={block.type} onfocusin={() => onactivate?.(block.id)}>
+    <div class="content-block" data-content-block-id={block.id} data-content-block-type={block.type} onfocusin={(event) => {
+      onactivate?.(block.id, event.target instanceof HTMLTextAreaElement ? event.target : undefined);
+    }}>
       {#if block.type === 'paragraph'}
-        {#if onedit || onmark}
-          {@render textEditor(index === 0 ? label : `${label} · 段落 ${index + 1}`, block.text,
-            (text) => replaceBlock({ ...block, text }), block.id, index === 0 ? placeholder : undefined)}
-        {:else}
-          <p class="content-text" data-content-text-id={block.id}>{block.text}</p>
-        {/if}
+        {@render textBody(index === 0 ? label : `${label} · 段落 ${index + 1}`, block,
+          (next) => replaceBody(block, next), index === 0 ? placeholder : undefined)}
       {:else if block.type === 'formula'}
-        {#if onedit}
-          {@render textEditor(`${label} · LaTeX ${index + 1}`, block.latex, (latex) => replaceBlock({ ...block, latex }))}
-        {/if}
-        <FormulaPreview latex={block.latex} />
-        {#if onmark}
-          <button
-            type="button"
-            class="edit-control add-item"
-            disabled={!block.latex.trim()}
-            onclick={() => {
-              selectionError = '';
-              onmark?.({ id: block.id, type: 'formula', source: block.latex });
-            }}
-          >標記整個公式</button>
+        {#if onedit && inlineFormulas}
+          {@render formulaPreview({ ...block, display: 'display' })}
+        {:else}
+          {#if onedit}
+            {@render textEditor(`${label} · LaTeX ${index + 1}`, block.latex, (latex) => replaceBlock({ ...block, latex }))}
+          {/if}
+          <FormulaPreview latex={block.latex} />
+          {#if onmark}
+            <button type="button" class="edit-control add-item" disabled={!block.latex.trim()}
+              onclick={() => markFormula(block)}>標記整個公式</button>
+          {/if}
         {/if}
       {:else if block.type === 'list'}
         <ul aria-label={`${label} · 清單 ${index + 1}`}>
           {#each block.items as item, itemIndex (item.id)}
             <li>
-              {#if onedit || onmark}
-                <div class="list-item-editor">
-                  {@render textEditor(`清單項目 ${itemIndex + 1}`, item.text, (text) => replaceBlock({
-                    ...block, items: block.items.map((entry) => entry.id === item.id ? { ...entry, text } : entry),
-                  }), item.id)}
-                  {#if onedit && block.items.length > 1}
-                    <button
-                      type="button"
-                      class="edit-control"
-                      aria-label={`移除清單項目 ${itemIndex + 1}`}
-                      onclick={() => replaceBlock({ ...block, items: block.items.filter((entry) => entry.id !== item.id) })}
-                    >移除項目</button>
-                  {/if}
-                </div>
-              {:else}
-                <span class="content-text" data-content-text-id={item.id}>{item.text}</span>
-              {/if}
+              <div class:list-item-editor={onedit || onmark}>
+                {@render textBody(`清單項目 ${itemIndex + 1}`, item, (next) => replaceBody(block, next))}
+                {#if onedit && block.items.length > 1}
+                  <button
+                    type="button"
+                    class="edit-control"
+                    aria-label={`移除清單項目 ${itemIndex + 1}`}
+                    onclick={() => replaceBlock({ ...block, items: block.items.filter((entry) => entry.id !== item.id) })}
+                  >移除項目</button>
+                {/if}
+              </div>
             </li>
           {/each}
         </ul>
@@ -156,11 +221,8 @@
                 <tr>
                   {#each row as cell, columnIndex (cell.id)}
                     <td>
-                      {#if onedit || onmark}
-                        {@render textEditor(`第 ${rowIndex + 1} 列第 ${columnIndex + 1} 欄`, cell.text, (text) => editCell(block, rowIndex, cell.id, text), cell.id)}
-                      {:else}
-                        <span class="content-text" data-content-text-id={cell.id}>{cell.text}</span>
-                      {/if}
+                      {@render textBody(`第 ${rowIndex + 1} 列第 ${columnIndex + 1} 欄`, cell,
+                        (next) => replaceBody(block, next))}
                     </td>
                   {/each}
                 </tr>
@@ -197,6 +259,24 @@
       {/if}
     </div>
   {/each}
+  {#if onedit && editingFormula}
+    <div class="formula-editor" role="group" aria-label="編輯 LaTeX" onfocusin={() => onactivate?.(editingFormula.blockId, latexInput)}>
+      <textarea aria-label={`${label} · LaTeX`} data-content-latex-id={editingFormula.formula.id} bind:this={latexInput}
+        value={editingFormula.formula.latex} oninput={(event) => editFormula({ latex: event.currentTarget.value })}></textarea>
+      <div class="formula-actions">
+        <label>公式顯示方式
+          <select value={editingFormula.formula.display} onchange={(event) => {
+            editFormula({ display: event.currentTarget.value === 'display' ? 'display' : 'inline' });
+          }}>
+            <option value="inline">行內</option>
+            <option value="display">獨佔一行</option>
+          </select>
+        </label>
+        <button type="button" class="edit-control" onclick={closeFormula}>完成公式編輯</button>
+        <button type="button" class="edit-control" onclick={removeFormula}>移除公式</button>
+      </div>
+    </div>
+  {/if}
   {#if onmark}
     <button type="button" class="edit-control add-item" onclick={markText}>標記所選字詞</button>
     <div aria-live="polite">{selectionError}</div>
@@ -213,6 +293,13 @@
     border-radius: 0.6rem;
   }
   .content-text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--ink); }
+  .formula-part { display: inline-block; max-width: 100%; vertical-align: middle; }
+  .formula-part.own-line { display: block; }
+  .formula-button { max-width: 100%; border: 1px solid var(--edge); border-radius: 0.35rem; padding: 0.12rem 0.4rem; color: inherit; background: var(--paper); }
+  .formula-part.own-line > .formula-button { display: block; width: 100%; }
+  .formula-button:hover, .formula-button[aria-expanded='true'] { border-color: var(--green-ink); }
+  .formula-editor { display: grid; gap: 0.4rem; }
+  .formula-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
   .edit-control {
     padding: 0.25rem 0.55rem;
     border: 1px solid var(--edge);
@@ -238,16 +325,21 @@
     line-height: 1.55;
   }
 
-  [data-content-block-type='formula'] textarea { min-height: 3.2rem; font-family: monospace; }
+  textarea.mixed {
+    display: inline-block; field-sizing: content; width: auto; min-width: 2.5ch; max-width: 100%; min-height: 0;
+    padding: 0.15rem 0.3rem; resize: none; vertical-align: middle;
+  }
+  .formula-editor textarea, [data-content-block-type='formula'] textarea { min-height: 3.2rem; font-family: monospace; }
   ul { margin: 0; padding-inline-start: 1.25rem; }
   li + li { margin-block-start: 0.35rem; }
   .list-item-editor { display: flex; align-items: start; gap: 0.35rem; }
-  .list-item-editor textarea { min-width: 0; min-height: 2.7rem; padding: 0.45rem; }
+  .list-item-editor textarea:not(.mixed) { min-width: 0; min-height: 2.7rem; padding: 0.45rem; }
+  .list-item-editor .content-text { min-width: 0; }
   .list-item-editor button { flex: none; }
 
   .table-scroll { overflow-x: auto; }
   table { width: 100%; border-collapse: collapse; }
   td { min-width: 6rem; padding: 0.25rem; border: 1px solid var(--edge); vertical-align: top; }
-  td textarea { display: block; min-height: 2.7rem; padding: 0.4rem; }
+  td textarea:not(.mixed) { display: block; min-height: 2.7rem; padding: 0.4rem; }
   .table-actions { display: flex; flex-wrap: wrap; gap: 0.4rem; }
 </style>

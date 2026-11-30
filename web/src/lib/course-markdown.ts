@@ -1,7 +1,7 @@
 import type { CardSides } from './card-content';
 import type { CornellNote } from './cornell';
 import type { CourseExportSnapshot } from './courses';
-import { selectedContent, textareaText, type ContentBlock, type StructuredContent } from './structured-content';
+import { selectedContent, textareaText, type ContentBlock, type ContentBody, type StructuredContent } from './structured-content';
 
 function escapeText(text: string): string {
   return text.replace(/[\\`*_[\]<>~$#&]/g, '\\$&')
@@ -27,26 +27,80 @@ function paragraph(text: string): string {
   return textLines(text).join('  \n');
 }
 
+function backtickFence(latex: string, minimum: number): string {
+  let size = minimum;
+  for (const [backticks] of latex.matchAll(/`+/g)) size = Math.max(size, backticks.length + 1);
+  return '`'.repeat(size);
+}
+
 function formula(latex: string): string {
   // The fence leaves the original LaTeX readable even without a math renderer.
-  let size = 3;
-  for (const [backticks] of latex.matchAll(/`+/g)) size = Math.max(size, backticks.length + 1);
-  const fence = '`'.repeat(size);
+  const fence = backtickFence(latex, 3);
   return `${fence}latex\n${latex}\n${fence}`;
+}
+
+function markdownBody(body: ContentBody, tableCell = false): string | null {
+  if ('text' in body) return inlineText(body.text);
+  let markdown = '';
+  let previousFormula = false;
+  for (const part of body.inlines) {
+    if (part.type === 'text') {
+      if (part.text === '') continue;
+      markdown += inlineText(part.text);
+      previousFormula = false;
+      continue;
+    }
+    const { display, latex } = part;
+    // Code spans cannot keep adjacent delimiters, line breaks or table separators as written.
+    if (display === 'display' || previousFormula || !latex.trim() || /[\r\n\t]| {2}/.test(latex) || (tableCell && latex.includes('|'))) return null;
+    const fence = backtickFence(latex, 1);
+    markdown += `${fence} ${latex} ${fence}`;
+    previousFormula = true;
+  }
+  return markdown;
+}
+
+function htmlText(text: string): string {
+  // Character references keep line breaks from ending a Markdown HTML block.
+  return text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
+    .replaceAll('\r', '&#13;').replaceAll('\n', '&#10;');
+}
+
+function htmlBody(body: ContentBody): string {
+  if ('text' in body) return `<div style="white-space:pre-wrap">${htmlText(body.text)}</div>`;
+  const parts = body.inlines.map((part) => {
+    if (part.type === 'text') return htmlText(part.text);
+    const source = `<code class="language-latex">${htmlText(part.latex)}</code>`;
+    return part.display === 'display' ? `<pre>${source}</pre>` : source;
+  });
+  return `<div style="white-space:pre-wrap">${parts.join('')}</div>`;
+}
+
+function htmlTable(rows: readonly (readonly ContentBody[])[]): string {
+  const row = (cells: readonly ContentBody[], tag: 'th' | 'td') =>
+    `<tr>${cells.map((cell) => `<${tag}>${htmlBody(cell)}</${tag}>`).join('')}</tr>`;
+  const [header, ...body] = rows;
+  return `<table><thead>${row(header, 'th')}</thead><tbody>${body.map((cells) => row(cells, 'td')).join('')}</tbody></table>`;
 }
 
 function renderBlock(block: ContentBlock, index: number): string {
   switch (block.type) {
-    case 'paragraph': return paragraph(block.text);
+    case 'paragraph': return 'text' in block ? paragraph(block.text) : markdownBody(block) ?? htmlBody(block);
     case 'formula': return formula(block.latex);
     case 'list': {
+      const items = block.items.map((item) => markdownBody(item));
+      if (items.includes(null)) {
+        return `<ul>${block.items.map((item) => `<li>${htmlBody(item)}</li>`).join('')}</ul>`;
+      }
       // Distinct markers keep adjacent lists from merging into one Markdown list.
       const marker = index % 2 === 0 ? '-' : '*';
-      return block.items.map(({ text }) => `${marker} ${inlineText(text)}`).join('\n');
+      return items.map((item) => `${marker} ${item}`).join('\n');
     }
     case 'table': {
-      const row = (cells: readonly string[]) => `| ${cells.join(' | ')} |`;
-      const [header, ...body] = block.rows.map((cells) => row(cells.map(({ text }) => inlineText(text))));
+      const row = (cells: readonly (string | null)[]) => `| ${cells.join(' | ')} |`;
+      const rows = block.rows.map((cells) => cells.map((cell) => markdownBody(cell, true)));
+      if (rows.some((cells) => cells.includes(null))) return htmlTable(block.rows);
+      const [header, ...body] = rows.map(row);
       return [header, row(block.rows[0].map(() => '---')), ...body].join('\n');
     }
   }
