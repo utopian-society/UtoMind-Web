@@ -23,11 +23,14 @@ const CARD_PREFIX: &str = "/api/cards/";
 const MAX_CARD_WRITE_BYTES: usize = 256 * 1024;
 const MAX_CARD_ACCEPT_BYTES: usize =
     MAX_CARD_WRITE_BYTES + COURSE_ID_WRITE_BYTES + COURSE_VERSION_WRITE_BYTES;
-// Preserve the maximum ciphertext of a minimal PATCH as CAS metadata grows.
-const MAX_EDIT_CIPHERTEXT_BYTES: usize = MAX_CARD_WRITE_BYTES
-    - r#"{"baseVersion":1,"envelope":{"format":1,"nonce":"AAAAAAAAAAAAAAAA","ciphertext":""}}"#
+// A compact acceptance with one-digit versions can store the largest ciphertext.
+const MAX_EDIT_CIPHERTEXT_BYTES: usize = MAX_CARD_ACCEPT_BYTES
+    - COURSE_ID_WRITE_BYTES
+    - r#"{"notebookGeneration":0,"courseVersion":1,"envelope":{"format":1,"nonce":"AAAAAAAAAAAAAAAA","ciphertext":""}}"#
         .len();
-const MAX_CARD_EDIT_BYTES: usize = MAX_CARD_WRITE_BYTES
+const MAX_CARD_EDIT_BYTES: usize = MAX_EDIT_CIPHERTEXT_BYTES
+    + r#"{"baseVersion":1,"envelope":{"format":1,"nonce":"AAAAAAAAAAAAAAAA","ciphertext":""}}"#
+        .len()
     + COURSE_VERSION_WRITE_BYTES
     + (MAX_VERSION_DIGITS - 1)
     + r#","notebookGeneration":"#.len()
