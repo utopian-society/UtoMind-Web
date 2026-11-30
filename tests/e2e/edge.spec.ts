@@ -45,6 +45,15 @@ test('正式入口在 Worker 確認前不顯示四區，測試憑證也不能讀
   expect((await request.put(`/api/cards/${randomUUID()}`, { headers, data: {} })).status()).toBe(401);
   expect((await request.patch(`/api/cards/${randomUUID()}`, { headers, data: {} })).status()).toBe(401);
   expect((await request.get('/api/cards/due', { headers })).status()).toBe(401);
+  const reviewCard = `/api/review/cards/${randomUUID()}`;
+  for (const response of await Promise.all([
+    request.get('/api/review/due', { headers }),
+    request.get(reviewCard, { headers }),
+    request.post(reviewCard, { headers, data: {} }),
+  ])) {
+    expect(response.status()).toBe(401);
+    expect(response.headers()['cache-control']).toBe('no-store');
+  }
   expect((await request.head('/api/ai-relay/models', { headers })).status()).toBe(401);
   expect((await request.post('/api/ai-relay/completions', { headers, data: {} })).status()).toBe(401);
   expect((await request.post('/api/ai-settings/consent', { headers, data: {} })).status()).toBe(401);
