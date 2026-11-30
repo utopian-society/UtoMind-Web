@@ -213,11 +213,11 @@ test('驗證裸 JSON 或單一 JSON 區塊，在頁內預覽、編輯及略過�
 
   const [validDraft] = JSON.parse(reply).cards;
   const paragraph = { type: 'paragraph', text: '原有段落' };
-  const list = (items: unknown[]) => ({ type: 'list', items });
-  const table = (cell: unknown) => ({ type: 'table', rows: [[cell]] });
+  const listBlock = (items: unknown[]) => ({ type: 'list', items });
+  const tableBlock = (cell: unknown) => ({ type: 'table', rows: [[cell]] });
   for (const block of [
-    list([{ blocks: [table({ blocks: [list(['重複清單'])] })] }]),
-    table({ blocks: [list([{ blocks: [table('重複表格')] }])] }),
+    listBlock([{ blocks: [tableBlock({ blocks: [listBlock(['重複清單'])] })] }]),
+    tableBlock({ blocks: [listBlock([{ blocks: [tableBlock('重複表格')] }])] }),
     { ...paragraph, inlines: [{ type: 'text', text: '混用兩種段落欄位' }] },
     { type: 'paragraph', inlines: [{ id: 'model-id', type: 'text', text: '不能自訂 ID' }] },
     { type: 'paragraph', inlines: [{ type: 'formula', latex: '3^2', display: 'block' }] },
