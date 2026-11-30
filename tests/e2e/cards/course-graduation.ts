@@ -85,12 +85,14 @@ export function registerCourseGraduation() {
       expect(restored.cards).toEqual(before.cards.map((card: { id: string }) =>
         card.id === otherId ? card : { ...card, courseVersion: 3 }));
       expect(restored.nextDueAt).toBe(upcoming.dueAt);
-      expect((await readDue(upcoming.dueAt)).cards).toContainEqual(expect.objectContaining({ ...upcoming, courseVersion: 3 }));
+      expect(await readDue(upcoming.dueAt)).toMatchObject({ hasMore: true, nextDueAt: null });
 
       await device.getByRole('button', { name: '重新整理今日複習' }).click();
       await expect(device.getByRole('textbox', { name: /試答/ })).toHaveValue('');
       await expect(device.getByRole('group', { name: '複習評級' })).toHaveCount(0);
       expect((await rate(overdueId, now, 3, 1, 'easy')).status()).toBe(200);
+      expect((await rate(newId, upcoming.dueAt, 3, 0, 'good')).status()).toBe(200);
+      expect((await readDue(upcoming.dueAt)).cards).toContainEqual(expect.objectContaining({ ...upcoming, courseVersion: 3 }));
     } finally {
       await other.close();
     }

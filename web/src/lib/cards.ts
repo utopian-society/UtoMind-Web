@@ -14,18 +14,25 @@ export type CardSchedule = Readonly<{
 type CardMetadata = CardSchedule & CourseMembership & Readonly<{ contentVersion: number }>;
 export type SavedCard = CardMetadata & Readonly<{ document: CardDocument }>;
 export type ReviewRating = 'again' | 'hard' | 'good' | 'easy';
-type DueCards = Readonly<{ cards: SavedCard[]; serverNow: number; nextDueAt: number | null }>;
+type ReviewVersion = Pick<SavedCard, 'id' | 'contentVersion' | 'scheduleVersion' | 'courseVersion'>;
+type DueCards = Readonly<{
+  cards: SavedCard[];
+  serverNow: number;
+  nextDueAt: number | null;
+  hasMore: boolean;
+  keepCurrent: boolean;
+}>;
 
 export interface CardRepository {
   list(courseId?: string): Promise<SavedCard[]>;
-  listDue(): Promise<DueCards>;
+  listDue(current?: ReviewVersion): Promise<DueCards>;
   create(id: string, document: CardDocument, notebookGeneration: number, course: CourseReference): Promise<CardSchedule>;
   update(
     base: Pick<SavedCard, 'id' | 'contentVersion'> & CourseReference,
     document: CardDocument,
     options?: Readonly<{ resetScheduleVersion?: number; notebookGeneration?: number }>,
   ): Promise<CardMetadata>;
-  review(base: Pick<SavedCard, 'id' | 'contentVersion' | 'scheduleVersion' | 'courseVersion'>, rating: ReviewRating): Promise<CardSchedule>;
+  review(base: ReviewVersion, rating: ReviewRating): Promise<CardSchedule & { lastReviewedAt: number }>;
 }
 
 export class NotebookChangedError extends Error {}
@@ -84,17 +91,22 @@ export function createCardRepository(
       return readCards(await response.json(), courseId);
     },
 
-    async listDue() {
-      const response = await requestWorkspace(request, '/api/cards/due');
+    async listDue(current) {
+      const query = current === undefined ? ''
+        : `?current=${current.id}.${current.contentVersion}.${current.scheduleVersion}.${current.courseVersion}`;
+      const response = await requestWorkspace(request, `/api/cards/due${query}`);
       if (!response.ok) throw new Error('Could not read due cards');
       const result: unknown = await response.json();
       if (typeof result !== 'object' || result === null
         || !('serverNow' in result) || !isNonNegativeInteger(result.serverNow)
         || !('nextDueAt' in result) || (result.nextDueAt !== null
-          && (!isNonNegativeInteger(result.nextDueAt) || result.nextDueAt <= result.serverNow))) {
+          && (!isNonNegativeInteger(result.nextDueAt) || result.nextDueAt <= result.serverNow))
+        || !('hasMore' in result) || typeof result.hasMore !== 'boolean'
+        || !('keepCurrent' in result) || typeof result.keepCurrent !== 'boolean' || (result.keepCurrent && !current)) {
         throw new Error('Invalid due card metadata');
       }
-      return { cards: await readCards(result), serverNow: result.serverNow, nextDueAt: result.nextDueAt };
+      const { serverNow, nextDueAt, hasMore, keepCurrent } = result;
+      return { cards: await readCards(result), serverNow, nextDueAt, hasMore, keepCurrent };
     },
 
     async create(id, document, notebookGeneration, { courseId, courseVersion }) {
@@ -153,11 +165,12 @@ export function createCardRepository(
       });
       if (response.status === 409) throw new ReviewUnavailableError();
       if (!response.ok) throw new Error('Could not save review rating');
-      const schedule = readSchedule(await response.json());
-      if (schedule.id !== id || schedule.scheduleVersion !== scheduleVersion + 1) {
+      const { lastReviewedAt, ...schedule } = readSchedule(await response.json());
+      if (schedule.id !== id || schedule.scheduleVersion !== scheduleVersion + 1
+        || lastReviewedAt === null || schedule.dueAt <= lastReviewedAt) {
         throw new Error('Review response does not match');
       }
-      return schedule;
+      return { ...schedule, lastReviewedAt };
     },
   };
 }

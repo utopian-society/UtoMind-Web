@@ -34,10 +34,20 @@ pub enum WorkspaceChange {
         course_id: String,
         version: Option<u64>,
     },
-    Cards,
+    Cards {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reviewed: Option<ReviewedCard>,
+    },
     AiSettings {
         version: u64,
     },
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewedCard {
+    id: String,
+    schedule_version: u64,
 }
 
 /// Workspace reads and writes require verified identity before reading the body or binding D1.

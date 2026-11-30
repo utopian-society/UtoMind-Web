@@ -4,7 +4,7 @@ import { isUuidV4 } from './cornell';
 type WorkspaceChange =
   | { kind: 'note'; id: string; courseId: string; version: number | null }
   | { kind: 'course'; id: string; deleted: boolean }
-  | { kind: 'cards' }
+  | { kind: 'cards'; reviewed?: { id: string; scheduleVersion: number } }
   | { kind: 'aiSettings'; version: number }
   | { kind: 'reconcile' };
 type Listener = (change: WorkspaceChange) => void;
@@ -30,7 +30,14 @@ function readChange(data: unknown): WorkspaceChange | undefined {
     case 'courseDeleted':
       if ('id' in value && isUuidV4(value.id)) return { kind: 'course', id: value.id, deleted: value.kind === 'courseDeleted' };
       return;
-    case 'cards': return { kind: 'cards' };
+    case 'cards': {
+      const reviewed = 'reviewed' in value ? value.reviewed : null;
+      if (reviewed && typeof reviewed === 'object' && 'id' in reviewed && isUuidV4(reviewed.id)
+        && 'scheduleVersion' in reviewed && isVersion(reviewed.scheduleVersion)) {
+        return { kind: 'cards', reviewed: { id: reviewed.id, scheduleVersion: reviewed.scheduleVersion } };
+      }
+      return { kind: 'cards' };
+    }
     case 'aiSettings':
       if ('version' in value && isVersion(value.version)) return { kind: 'aiSettings', version: value.version };
   }

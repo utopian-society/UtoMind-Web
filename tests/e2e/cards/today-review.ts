@@ -1,10 +1,94 @@
 import { expect, test, type Page } from '@playwright/test';
+import { fixtureD1 } from '../../harness/d1';
 import {
   acceptCards, cardReply, decryptFixtureCard, evaluateReply, fixtureTime, holdNextCardWrite,
   ownerAt, secondDevice, startCardGeneration, startNote, watchAcceptance, watchCardEdit,
 } from './support';
 
 export function registerTodayReview() {
+  test('今日複習用完一批才讀下一批，評級失敗時保留試答與原卡', async ({ page }) => {
+    const { requestId } = await startCardGeneration(page);
+    const now = Date.UTC(2000, 0, 2, 12);
+    await page.context().setExtraHTTPHeaders(fixtureTime(now));
+    const drafts = Array.from({ length: 7 }, (_, index) => ({ front: `分批複習第 ${index + 1} 張`, sources: ['summary'] }));
+    const ids = await acceptCards(page, requestId, drafts);
+    const ordered = drafts.map((draft, index) => ({ ...draft, id: ids[index] })).sort((a, b) => a.id < b.id ? -1 : 1);
+    const reads: string[] = [];
+    page.on('request', (request) => {
+      if (new URL(request.url()).pathname === '/api/cards/due') reads.push(request.url());
+    });
+    await page.getByRole('button', { name: /返回筆記列表/ }).click();
+    await page.getByRole('button', { name: '今日複習' }).click();
+    const trial = page.getByRole('textbox', { name: /試答/ });
+    const flip = page.getByRole('button', { name: '翻面' });
+    const rate = page.getByRole('button', { name: '尚可' });
+    const card = page.getByRole('article', { name: '待複習卡片' });
+    await expect(card).toContainText(ordered[0].front);
+    await trial.fill('暫存試答直到成功評級');
+    await flip.click();
+    await page.route(`**/api/cards/${ordered[0].id}/review`, (route) => route.abort(), { times: 1 });
+    await rate.click();
+    await expect(page.getByRole('alert')).toHaveText('無法儲存複習評級，請重試。');
+    await expect(card).toContainText('暫存試答直到成功評級');
+
+    for (const [index, { front }] of ordered.entries()) {
+      await expect(card).toContainText(front);
+      await expect(page.getByRole('status')).toContainText(index < ordered.length - 1
+        ? '還有其他到期卡片。' : '這是目前最後一張到期卡片。');
+      expect(reads).toHaveLength(Math.floor(index / 3) + 1);
+      if (index > 0) {
+        await expect(trial).toHaveValue('');
+        await flip.click();
+      }
+      await rate.click();
+    }
+    await expect(page.getByRole('status')).toHaveText('目前沒有到期的卡片。');
+    expect(reads).toHaveLength(3);
+  });
+
+  test('重新連線補入較早到期的一批卡片，保留目前有效的試答', async ({ page, browser }) => {
+    const { requestId } = await startCardGeneration(page);
+    const now = Date.UTC(2000, 0, 2, 12);
+    await page.context().setExtraHTTPHeaders(fixtureTime(now));
+    const front = '有效試答正在填寫的卡片';
+    await acceptCards(page, requestId, [{ front, sources: ['summary'] }]);
+    await page.getByRole('button', { name: /返回筆記列表/ }).click();
+    await page.getByRole('button', { name: '今日複習' }).click();
+    const trial = page.getByRole('textbox', { name: /試答/ });
+    const card = page.getByRole('article', { name: '待複習卡片' });
+    await expect(card).toContainText(front);
+    await trial.fill('同步後仍有效的試答');
+
+    const other = await secondDevice(browser, page);
+    const created: string[] = [];
+    try {
+      const device = await other.newPage();
+      device.on('response', (response) => {
+        const match = /^\/api\/cards\/([0-9a-f-]{36})$/.exec(new URL(response.url()).pathname);
+        if (match && response.request().method() === 'PUT' && response.status() === 201) created.push(match[1]);
+      });
+      const source = await startCardGeneration(device);
+      await other.setExtraHTTPHeaders(fixtureTime(now - 1));
+      const earlier = Array.from({ length: 4 }, (_, index) => ({ front: `較早到期的新卡 ${index + 1}`, sources: ['summary'] }));
+      const ids = await acceptCards(device, source.requestId, earlier);
+      const firstDue = earlier[ids.indexOf([...ids].sort()[0])].front;
+
+      const rechecked = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/cards/due');
+      await page.evaluate(() => window.dispatchEvent(new Event('online')));
+      expect((await rechecked).ok()).toBe(true);
+      await expect(page.getByRole('status')).toContainText('還有其他到期卡片。');
+      await expect(card).toContainText(front);
+      await expect(trial).toHaveValue('同步後仍有效的試答');
+      await page.getByRole('button', { name: '翻面' }).click();
+      await page.getByRole('button', { name: '尚可' }).click();
+      await expect(card).toContainText(firstDue);
+      await expect(trial).toHaveValue('');
+    } finally {
+      await other.close();
+      if (created.length) fixtureD1(`DELETE FROM cards WHERE id IN (${created.map((id) => `'${id}'`).join(', ')})`);
+    }
+  });
+
   test('逐張認收的密文可跨裝置複習，評級只更新一次且可同日再到期', async ({ page, browser }) => {
     const { noteId, rowId, rowAlias, requestId } = await startCardGeneration(page);
     const reply = JSON.parse(cardReply(requestId, [rowAlias, 'summary'], '乘法認收範例'));
