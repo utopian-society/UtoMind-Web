@@ -241,7 +241,7 @@ export function registerCardRewrites() {
 }
 
 export function registerApiCardRewrites() {
-  test('API 改寫拒絕舊版本的遲到回覆，重新請求後可採用並重設同一張卡的進度', async ({ page, browser, baseURL }) => {
+  test('API 改寫拒絕舊版本的新版回覆，重新請求後可採用巢狀卡面並重設進度', async ({ page, browser, baseURL }) => {
     const { noteId, rowId, rowAlias, requestId } = await startCardGeneration(page);
     const now = Date.UTC(2000, 0, 2, 12);
     await page.context().setExtraHTTPHeaders(fixtureTime(now));
@@ -265,7 +265,16 @@ export function registerApiCardRewrites() {
       signalPrompt(prompt);
       await delayed;
       const quote = prompt.includes(latestSummary) ? latestSummary : initialSummary;
-      return cardReply(requestIdFromPrompt(prompt), [{ id: 'summary', quote }], '轉發改寫建議', '從最新小結改寫的答案');
+      return JSON.stringify({ requestId: requestIdFromPrompt(prompt), cards: [{
+        front: [{ type: 'paragraph', inlines: [
+          { type: 'text', text: '轉發改寫建議' },
+          { type: 'formula', latex: String.raw`\frac{12}{3}`, display: 'inline' },
+        ] }],
+        back: [{ type: 'list', items: [{ blocks: [
+          { type: 'table', rows: [['從最新小結改寫的答案']] },
+        ] }] }],
+        sources: [{ id: 'summary', quote }],
+      }] });
     });
     const other = await secondDevice(browser, page);
     try {
@@ -301,7 +310,8 @@ export function registerApiCardRewrites() {
       expect(workspace.every((request) => request.method() === 'GET' || new URL(request.url()).pathname === '/api/ai-relay/completions')).toBe(true);
 
       await send.click();
-      await expect(suggestion).toContainText('從最新小結改寫的答案');
+      await expect(suggestion.getByRole('list').getByRole('table')).toContainText('從最新小結改寫的答案');
+      await expect(suggestion.locator('math:not([display="block"]) mfrac')).toHaveText('123');
       await expect(suggestion.getByRole('group', { name: '來源引用' })).toContainText(latestSummary);
       const completion = service.received.at(-1)!;
       expect(completion).toMatchObject({ method: 'POST', path: '/provider/v1/chat/completions', headers: {
@@ -319,6 +329,7 @@ export function registerApiCardRewrites() {
       expect(await updated.json()).toMatchObject({ id, contentVersion: 2, scheduleVersion: 2, lastReviewedAt: null, dueAt: now });
       await expect(card.getByText('可首次複習')).toBeVisible();
       await expect(card.getByText('卡片更新提醒', { exact: true })).toHaveCount(0);
+      await expect(card.getByRole('list').getByRole('table')).toContainText('從最新小結改寫的答案');
       const exposed = workspace.filter((request) => new URL(request.url()).pathname !== '/api/ai-relay/completions')
         .map((request) => `${request.url()}\n${request.postData() ?? ''}`).join('\n');
       for (const privateValue of [noteId, rowId, mockKey, latestSummary, '轉發改寫建議']) {

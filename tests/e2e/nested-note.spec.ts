@@ -1,6 +1,8 @@
 import { expect, test, type Locator } from '@playwright/test';
 import { fixtureD1 } from '../harness/d1';
-import { acceptCards, cardReply, evaluateReply, requestIdFromPrompt, rowAliasFromPrompt, startNote } from './cards/support';
+import {
+  acceptCards, cardReply, decryptFixtureCard, evaluateReply, requestIdFromPrompt, rowAliasFromPrompt, startNote, watchAcceptance,
+} from './cards/support';
 
 async function selectRange(input: Locator, start: number, end = start) {
   await input.focus();
@@ -170,14 +172,40 @@ test('儲存格內的相鄰清單保留公式與勘誤，搜尋和出題可讀�
     await evaluateReply(page, cardReply(requestId, [{ id, quote }]));
     await expect(page.getByText(/AI 回覆的格式或來源引用不符合要求/)).toBeVisible();
   }
-  await evaluateReply(page, cardReply(requestId, [{ id, quote: correctedLatex }]));
-  await expect(page.getByRole('article', { name: /候選卡片/ })).toBeVisible();
+  const formula = { type: 'formula', latex: correctedLatex, display: 'display' };
+  const rowDraft = {
+    front: [{ type: 'paragraph', inlines: [
+      { type: 'text', text: '核對後的行列式是多少？' },
+      { type: 'formula', latex: String.raw`\det(A)`, display: 'inline' },
+    ] }],
+    back: [{ type: 'table', rows: [['核對方式', { blocks: [
+      { type: 'list', items: [{ inlines: [{ type: 'text', text: '核對結果' }, formula] }] },
+    ] }]] }],
+    sources: [{ id, quote: correctedLatex }],
+  };
+  await evaluateReply(page, JSON.stringify({ requestId, cards: [rowDraft] }));
+  const candidate = page.getByRole('article', { name: '候選卡片 1' });
+  await expect(candidate.getByRole('table').getByRole('list')).toContainText('核對結果');
+  await expect(candidate.locator('math:not([display="block"])')).toHaveCount(1);
+  await expect(candidate.getByRole('list').locator('math[display="block"]')).toHaveCount(1);
+  expect(prompt).toContain('"display":"inline"');
+  expect(prompt).toContain('清單項目可含表格，表格儲存格可含清單');
 
-  const [rowCardId, summaryCardId] = await acceptCards(page, requestId, [
-    { front: '核對後的行列式是多少？', sources: [{ id, quote: correctedLatex }] },
-    { front: '如何核對矩陣？', sources: [{ id: 'summary', quote: '以行列式核對。' }] },
-  ]);
+  const savedCards: string[] = [];
   try {
+    const accepting = watchAcceptance(page, 201);
+    await candidate.getByRole('button', { name: '認收', exact: true }).click();
+    const accepted = await accepting;
+    const { id: rowCardId } = await accepted.json();
+    savedCards.push(rowCardId);
+    const saved = await decryptFixtureCard(page, rowCardId, accepted.request().postDataJSON().envelope);
+    expect(saved).toMatchObject({ schemaVersion: 2, front: rowDraft.front });
+    expect(saved.back[0].rows[0][1].blocks[0].items[0].inlines[1]).toMatchObject({ ...formula, id: expect.any(String) });
+
+    const [summaryCardId] = await acceptCards(page, requestId, [
+      { front: '如何核對矩陣？', sources: [{ id: 'summary', quote: '以行列式核對。' }] },
+    ]);
+    savedCards.push(summaryCardId);
     await page.getByRole('button', { name: '闔書回想', exact: true }).click();
     await math.getByRole('button', { name: '編輯公式' }).click();
     await page.getByRole('combobox', { name: '公式顯示方式' }).selectOption('inline');
@@ -193,6 +221,6 @@ test('儲存格內的相鄰清單保留公式與勘誤，搜尋和出題可讀�
     await expect(card(summaryCardId)).toContainText('如何核對矩陣？');
     await expect(card(summaryCardId).getByText('卡片更新提醒', { exact: true })).toHaveCount(0);
   } finally {
-    fixtureD1(`DELETE FROM cards WHERE id IN ('${rowCardId}', '${summaryCardId}')`);
+    for (const savedId of savedCards) fixtureD1(`DELETE FROM cards WHERE id = '${savedId}'`);
   }
 });
