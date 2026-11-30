@@ -107,7 +107,7 @@ test('升級舊 D1 後遷移可重試，兩台裝置共用一門未分類課程�
     await courseButton(page, '未分類').click();
     await page.getByRole('searchbox', { name: '搜尋 Cornell 筆記' }).fill('光合');
     await page.getByRole('button', { name: '搜尋', exact: true }).click();
-    await expect(page.getByRole('button', { name: '開啟 Cornell 筆記 昨天的筆記' })).toContainText('版本 7');
+    await expect(page.getByRole('button', { name: '開啟 Cornell 筆記 昨天的筆記' })).toBeVisible();
     await page.getByRole('button', { name: '課程卡片', exact: true }).click();
     await expect(page.getByRole('article', { name: `卡片 ${cardId.slice(0, 8)}` })).toContainText('已刪來源的卡片');
     await page.getByRole('button', { name: /返回筆記列表/ }).click();

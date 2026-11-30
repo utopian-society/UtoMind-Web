@@ -74,7 +74,7 @@ test('公式、清單與表格可加密儲存、重開並再編輯，明文留�
   await page.getByRole('button', { name: '確認核對' }).click();
   await page.getByRole('textbox', { name: '全篇小結' }).fill(summary);
   await page.getByRole('button', { name: '闔書回想', exact: true }).click();
-  await expect(saved).toHaveText(/^已儲存 · 版本 \d+$/);
+  await expect(saved).toHaveText('已儲存');
 
   const first = await writes.at(-1)!.json();
   const back = page.getByRole('button', { name: /返回筆記列表/ });
@@ -94,8 +94,7 @@ test('公式、清單與表格可加密儲存、重開並再編輯，明文留�
   await formula.fill(editedLatex);
   await secondEntry.fill(editedItem);
   await bottomCell.fill(editedCell);
-  await expect(saved).not.toHaveText(`已儲存 · 版本 ${first.version}`);
-  await expect(saved).toHaveText(/^已儲存 · 版本 \d+$/);
+  await expect(saved).toHaveText('已儲存');
 
   const write = writes.at(-1)!;
   const { id, version, courseId } = await write.json();

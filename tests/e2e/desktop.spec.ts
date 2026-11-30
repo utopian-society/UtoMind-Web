@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Route } from '@playwright/test';
 import { enterTestCourse } from './course-support';
 
 test('在桌面首頁只有知識學習開放', async ({ page }) => {
@@ -26,7 +26,10 @@ test('Cornell 筆記的顯示名稱優先，未設定時顯示筆記標題', asy
   await name.fill('生物課隨想');
   await back.click();
   await enterTestCourse(page);
-  await page.getByRole('button', { name: '開啟 Cornell 筆記 生物課隨想' }).click();
+  const savedNote = page.getByRole('button', { name: '開啟 Cornell 筆記 生物課隨想' });
+  await expect(savedNote).toBeVisible();
+  await expect(savedNote).not.toContainText(/版本\s*\d+/);
+  await savedNote.click();
   await expect(title).toHaveValue('植物如何取得能量？');
   await expect(name).toHaveValue('生物課隨想');
 });
@@ -49,7 +52,7 @@ test('未確認作答也能儲存，依序開啟核對與小結', async ({ page 
     response.url().includes('/api/notes/') && response.request().method() === 'PUT' && response.ok(),
   );
   await row(1).getByRole('textbox', { name: '提示題' }).fill(cue);
-  await expect(page.getByRole('status')).toHaveText('已儲存 · 版本 1');
+  await expect(page.getByRole('status')).toHaveText('已儲存');
   const { id } = await (await firstSave).json();
 
   await expect(page.getByRole('textbox', { name: '回想作答' })).toHaveCount(0);
@@ -63,7 +66,7 @@ test('未確認作答也能儲存，依序開啟核對與小結', async ({ page 
   await expect(summaryField).toHaveCount(0);
   await row(1).getByRole('textbox', { name: '回想作答' }).fill(recall);
   await expect(page.getByRole('button', { name: '確認作答' })).toBeDisabled();
-  await expect(page.getByRole('status')).toHaveText(/^已儲存 · 版本 \d+$/);
+  await expect(page.getByRole('status')).toHaveText('已儲存');
   await back.click();
 
   await enterTestCourse(page);
@@ -139,15 +142,24 @@ test('可從 LaTeX 符號下拉表建立公式，並在原公式的游標位置�
   await expect(page.locator('math mi')).toHaveText(['θ', 'α']);
 });
 
-test('儲存失敗時保留未儲存草稿，重試成功才標示已儲存', async ({ page }) => {
-  await page.route(/\/api\/notes\/[0-9a-f-]{36}$/, (route) => route.fulfill({ status: 503 }), { times: 1 });
+test('顯示儲存中及失敗狀態，重試與再次儲存成功時皆顯示已儲存', async ({ page }) => {
+  let holdWrite!: (route: Route) => void;
+  const writing = new Promise<Route>((resolve) => { holdWrite = resolve; });
+  await page.route(/\/api\/notes\/[0-9a-f-]{36}$/, holdWrite, { times: 1 });
   await enterTestCourse(page);
   await page.getByRole('button', { name: '建立 Cornell 筆記' }).click();
 
   const cue = page.getByRole('textbox', { name: '提示題' });
+  const status = page.getByRole('status');
   await cue.fill('觀察前要準備什麼？');
-  await expect(page.getByRole('status')).toContainText('未儲存草稿仍在這裡');
+  const pending = await writing;
+  await expect(status).toHaveText('儲存中…');
+  await pending.fulfill({ status: 503 });
+  await expect(status).toHaveText('無法儲存，未儲存草稿仍在這裡。');
   await expect(cue).toHaveValue('觀察前要準備什麼？');
   await page.getByRole('button', { name: '重試儲存' }).click();
-  await expect(page.getByRole('status')).toHaveText('已儲存 · 版本 1');
+  await expect(status).toHaveText('已儲存');
+
+  await cue.fill('如何記錄觀察結果？');
+  await expect(status).toHaveText('已儲存');
 });

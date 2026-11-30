@@ -73,8 +73,17 @@ export async function exerciseNoteSync(
     expect((await rejected).status()).toBe(409);
     await expect(deviceTitle).toHaveValue(draft);
     await device.getByRole('button', { name: '查看已儲存版本' }).click();
-    await expect(device.getByRole('region', { name: '已儲存版本' })).toContainText(`${title} · 版本 3`);
+    const preview = device.getByRole('region', { name: '已儲存版本' });
+    await expect(preview.getByRole('heading', { name: title, exact: true })).toBeVisible();
+    await expect(preview).not.toContainText(/版本\s*\d+/);
     await expect(deviceTitle).toHaveValue(draft);
+
+    await device.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: new URL(device.url()).origin });
+    await device.bringToFront();
+    await device.getByRole('button', { name: '複製未儲存草稿' }).click();
+    await expect(device.getByText('已複製未儲存草稿。')).toBeVisible();
+    expect(JSON.parse(await device.evaluate(() => navigator.clipboard.readText()))).toMatchObject({ title: draft });
+
     device.once('dialog', (dialog) => dialog.accept());
     await device.getByRole('button', { name: '放棄草稿並載入已儲存版本' }).click();
     await expect(deviceTitle).toHaveValue(title);

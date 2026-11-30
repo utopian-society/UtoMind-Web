@@ -142,7 +142,7 @@ test('舊筆記可搜尋、保留筆記列與回想作答，續編後可搜尋�
   await expect(page.getByRole('textbox', { name: '提示題' })).toHaveValue(cue);
 
   await back.click();
-  await expect(open).toContainText('版本 1');
+  expect(await (await request.get(path, { headers: ownerHeaders })).json()).toMatchObject({ version: 1 });
   await open.click();
   await page.getByRole('button', { name: '確認提示題' }).click();
   await expect(firstParagraph).toHaveValue(recall);

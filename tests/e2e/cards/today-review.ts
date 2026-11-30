@@ -27,7 +27,7 @@ export function registerTodayReview() {
       const route = await held;
       await startNote(device);
       await device.getByRole('textbox', { name: '提示題' }).fill('另一份筆記');
-      await expect(device.getByRole('status')).toHaveText(/^已儲存 · 版本 \d+$/);
+      await expect(device.getByRole('status')).toHaveText('已儲存');
       await route.continue();
       expect((await conflict).status()).toBe(409);
       const response = await saved;
