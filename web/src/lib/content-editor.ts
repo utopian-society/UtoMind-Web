@@ -1,9 +1,9 @@
 import { tick } from 'svelte';
 import { insertLatexChoice, type LatexChoice } from './latex';
 import {
-  contentBodies, contentInlines, findContentFormula, newContentBlock, newContentTextRun, replaceContentBody, replaceContentFormula,
-  splitContentBody, splitContentText, textareaText, type ContentBlock, type ContentBlockType, type ContentCursor, type ContentFormula,
-  type ContentTextSplit, type StructuredContent,
+  canNestContentBlock, contentBodies, contentInlines, findContentBlock, findContentFormula, newContentBlock, newContentTextRun,
+  replaceContentBody, replaceContentEntry, replaceContentFormula, splitContentBody, splitContentText, textareaText,
+  type ContentBlock, type ContentBlockType, type ContentCursor, type ContentFormula, type ContentTextSplit, type StructuredContent,
 } from './structured-content';
 
 export type ContentInsertion = ContentBlockType | LatexChoice;
@@ -25,46 +25,50 @@ export async function insertContentBlock(
   insertion: ContentInsertion,
   onedit: (next: StructuredContent) => void,
 ) {
-  const previous = content.findIndex(({ id }) => id === afterId);
-  const following = previous === -1 ? content.length : previous + 1;
-  let index = following;
+  const location = findContentBlock(content, afterId);
+  const active = location?.block;
+  const formula = active?.type === 'formula' && typeof insertion !== 'string' ? active : null;
   let block: ContentBlock;
   let selection: ReturnType<typeof insertLatexChoice> | undefined;
   if (typeof insertion === 'string') {
     block = newContentBlock(insertion);
   } else {
-    const active = content[previous];
-    const formula = active?.type === 'formula' ? active : null;
-    if (formula) index = previous;
     selection = insertLatexChoice(formula?.latex ?? '', insertion, formula ? blockInput(editor, formula.id) : null);
     block = { id: formula?.id ?? crypto.randomUUID(), type: 'formula', latex: selection.latex };
   }
-  onedit([...content.slice(0, index), block, ...content.slice(following)]);
+  onedit(location ? location.replace(formula ? [block] : [location.block, block]) : [...content, block]);
   await tick();
   const input = blockInput(editor, block.id);
   input?.focus();
   if (selection) input?.setSelectionRange(selection.start, selection.end);
 }
 
-function insertFormula(content: StructuredContent, blockId: string | undefined, cursor: ContentCursor | undefined, formula: ContentFormula) {
-  const active = content.find((block) => block.id === blockId) ?? content.at(-1);
-  const bodies = active ? contentBodies(active) : [];
-  const body = bodies.find((entry) => contentInlines(entry).some((part) => part.id === cursor?.id)) ?? bodies[0];
-  if (!active || !body) {
+function bodyAt(block: ContentBlock, id: string) {
+  return contentBodies(block).find((entry) => contentInlines(entry).some((part) => part.id === id));
+}
+
+function insertFormula(
+  content: StructuredContent, blockId: string | undefined, cursor: ContentCursor | undefined, formula: ContentFormula,
+  activeFormulaId: string | undefined,
+) {
+  const location = findContentBlock(content, blockId) ?? findContentBlock(content, content.at(-1)?.id);
+  const anchorId = cursor?.id ?? activeFormulaId;
+  const body = location && (anchorId ? bodyAt(location.block, anchorId) : contentBodies(location.block)[0]);
+  if (!location || !body) {
+    if (cursor) return null;
     const paragraph: ContentBlock = { id: crypto.randomUUID(), type: 'paragraph', inlines: [newContentTextRun(), formula, newContentTextRun()] };
-    const index = active ? content.indexOf(active) + 1 : content.length;
-    return { content: [...content.slice(0, index), paragraph, ...content.slice(index)] };
+    return { content: location ? location.replace([location.block, paragraph]) : [...content, paragraph] };
   }
 
   const inlines = contentInlines(body);
-  const cursorIndex = inlines.findIndex((part) => part.id === cursor?.id);
-  const index = cursorIndex === -1 ? inlines.length - 1 : cursorIndex;
+  const index = anchorId ? inlines.findIndex((part) => part.id === anchorId) : inlines.length - 1;
   const current = inlines[index];
-  const update = (next: typeof inlines) => content.map((block) => block === active
-    ? replaceContentBody(block, { id: body.id, inlines: next }) : block);
-  if (current?.type !== 'text') return { content: update([...inlines, formula, newContentTextRun()]) };
+  const update = (next: typeof inlines) => location.replace([replaceContentBody(location.block, { id: body.id, inlines: next })]);
+  if (current.type === 'formula') {
+    return { content: update([...inlines.slice(0, index + 1), newContentTextRun(), formula, newContentTextRun(), ...inlines.slice(index + 1)]) };
+  }
 
-  const offset = cursorIndex !== -1 && cursor ? cursor.offset : textareaText(current.text).length;
+  const offset = cursor?.offset ?? textareaText(current.text).length;
   const split = splitContentText(current, offset, 'inlines' in body ? current.id : crypto.randomUUID());
   return { content: update([...inlines.slice(0, index), split.before, formula, split.after, ...inlines.slice(index + 1)]), split };
 }
@@ -81,20 +85,27 @@ export async function insertContentAtCursor(
   }
   const cursor = contentCursor(editor, input);
   if (insertion === 'list' || insertion === 'table') {
-    const index = content.findIndex((block) => block.id === blockId);
-    const active = content[index];
-    if (active?.type === insertion) {
+    const location = findContentBlock(content, blockId);
+    const active = location?.block;
+    const body = active && cursor ? bodyAt(active, cursor.id) : undefined;
+    if (!location || !body || !cursor) return '請將游標放在要插入的段落文字中。';
+
+    const container = active?.type === 'list' || active?.type === 'table' ? active : undefined;
+    const path = container ? [...location.ancestors, container.type] : location.ancestors;
+    if (!canNestContentBlock(insertion, path)) {
+      input?.focus();
       const label = insertion === 'list' ? '清單' : '表格';
       return `同一路徑不能重複插入${label}。`;
     }
-    const halves = active?.type === 'paragraph' && cursor ? splitContentBody(active, cursor) : null;
+    const halves = splitContentBody(body, cursor, container ? crypto.randomUUID() : body.id);
     if (!halves) return '請將游標放在要插入的段落文字中。';
 
     const block = newContentBlock(insertion);
     const replacement: ContentBlock[] = [block];
     if (halves.before) replacement.unshift({ ...halves.before, type: 'paragraph' });
     if (halves.after) replacement.push({ ...halves.after, type: 'paragraph' });
-    onedit([...content.slice(0, index), ...replacement, ...content.slice(index + 1)], halves.split);
+    const blocks = container ? [replaceContentEntry(container, { id: body.id, blocks: replacement })] : replacement;
+    onedit(location.replace(blocks), halves.split);
     await tick();
     blockInput(editor, block.id)?.focus();
     return;
@@ -108,7 +119,8 @@ export async function insertContentAtCursor(
     : { id: crypto.randomUUID(), type: 'formula', latex: selection.latex, display: 'inline' };
   if (target) onedit(replaceContentFormula(content, target, formula));
   else {
-    const next = insertFormula(content, blockId, cursor, formula);
+    const next = insertFormula(content, blockId, cursor, formula, activeId);
+    if (!next) return '請將游標放在要插入的段落文字中。';
     onedit(next.content, next.split);
   }
   await tick();
