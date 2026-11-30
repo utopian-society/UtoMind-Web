@@ -954,6 +954,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "utomind-review-scheduler"
+version = "0.1.0"
+dependencies = [
+ "fsrs",
+ "getrandom",
+ "serde",
+ "serde-wasm-bindgen",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "utomind-worker-core"
 version = "0.1.0"
 dependencies = [

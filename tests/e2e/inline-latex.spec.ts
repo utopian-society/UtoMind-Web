@@ -137,13 +137,17 @@ test('等值轉換保留舊筆記確認及來源指紋；切換公式顯示只�
     const rowCardId = randomUUID();
     const summaryCardId = randomUUID();
     for (const [id, referenceId, reference] of [[rowCardId, rowId, evidence], [summaryCardId, 'summary', summary]] as const) {
-      const card = await cards.create(id, {
+      const { scheduleVersion } = await cards.create(id, {
         schemaVersion: 1,
         front: [{ id: 'front', type: 'paragraph', text: '原卡題目' }],
         back: [{ id: 'back', type: 'paragraph', text: '原卡答案' }],
         source: { noteId, version: 1, references: [{ id: referenceId, fingerprint: oldFingerprint(reference) }] },
       }, notebookGeneration, course);
-      await cards.review({ ...card, contentVersion: 1, courseVersion: 1 }, 'good');
+      const reviewed = await page.request.post(`/api/cards/${id}/review`, {
+        headers: ownerHeaders,
+        data: { contentVersion: 1, scheduleVersion, courseVersion: course.courseVersion, rating: 'good' },
+      });
+      expect(reviewed.ok()).toBe(true);
     }
     const originalCards = await cards.list(courseId);
 

@@ -1,7 +1,8 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import ContentField from './ContentField.svelte';
-  import { ReviewUnavailableError, type CardRepository, type CardSchedule, type ReviewRating, type SavedCard } from './lib/cards';
+  import { ReviewUnavailableError, type CardRepository, type CardSchedule, type DueCard, type ReviewCard } from './lib/cards';
+  import { schedule, type ReviewRating } from './lib/review-scheduler';
   import { getWorkspaceChanges } from './lib/workspace-sync';
 
   let { cards, backLabel, realtimeSync, onclose }: {
@@ -20,8 +21,8 @@
   const MAX_TIMER_DELAY = 2_147_483_647;
 
   type ReviewNotice = Pick<CardSchedule, 'id' | 'scheduleVersion'>;
-  let current = $state.raw<SavedCard | null>(null);
-  let batch = $state.raw<{ remaining: SavedCard[]; hasMore: boolean } | null>(null);
+  let current = $state.raw<ReviewCard | null>(null);
+  let batch = $state.raw<{ remaining: DueCard[]; hasMore: boolean } | null>(null);
   let nextRefresh = $state<number | null>(null);
   let loading = $state(false);
   let submitting = $state.raw<(ReviewNotice & { notified: boolean }) | null>(null);
@@ -33,14 +34,19 @@
   let closed = false;
   let refreshPending = false;
   let lastReview: ReviewNotice | null = null;
+  let clock: { serverNow: number; seenAt: number } | null = null;
 
-  function showCard(card: SavedCard | null) {
+  function showCard(card: ReviewCard | null) {
     current = card;
     trial = '';
     flipped = false;
   }
 
-  async function refresh() {
+  function refresh() {
+    return loadReview(false);
+  }
+
+  async function loadReview(fromBatch: boolean) {
     if (closed) return;
     if (loading || saving) {
       refreshPending = true;
@@ -50,16 +56,29 @@
     loading = true;
     loadFailed = false;
     try {
-      const queue = await cards.listDue(current ?? undefined);
+      if (!fromBatch) {
+        const queue = await cards.listDue(current ?? undefined);
+        if (closed || refreshPending) return;
+        const seenAt = performance.now();
+        // Use the Worker's time with a monotonic clock for due times and ratings.
+        clock = { serverNow: queue.serverNow, seenAt };
+        nextRefresh = queue.nextDueAt === null ? null : seenAt + (queue.nextDueAt - queue.serverNow);
+        batch = { remaining: queue.cards, hasMore: queue.hasMore };
+        if (queue.keepCurrent) return;
+        showCard(null);
+      }
+      const queued = batch;
+      if (!queued?.remaining.length) return;
+      const [next, ...remaining] = queued.remaining;
+      const opened = await cards.openDue(next);
       if (closed || refreshPending) return;
-      if (!queue.keepCurrent) showCard(queue.cards.shift() ?? null);
-      batch = { remaining: queue.cards, hasMore: queue.hasMore };
-      // Anchor to the Worker's clock so a device's wall clock cannot show a card early.
-      nextRefresh = queue.nextDueAt === null ? null : performance.now() + (queue.nextDueAt - queue.serverNow);
-    } catch {
+      batch = { remaining, hasMore: queued.hasMore };
+      showCard(opened);
+    } catch (error) {
       if (closed || refreshPending) return;
       batch = null;
-      loadFailed = true;
+      if (error instanceof ReviewUnavailableError) refreshPending = true;
+      else loadFailed = true;
     } finally {
       loading = false;
       if (refreshPending) void refresh();
@@ -67,24 +86,24 @@
   }
 
   async function rate(rating: ReviewRating) {
-    if (!current || !flipped || saving || loading) return;
+    const base = current;
+    if (!base || !clock || !flipped || saving || loading) return;
+    const { serverNow, seenAt } = clock;
+    const reviewedAt = serverNow + Math.floor(performance.now() - seenAt);
     ratingError = '';
-    const attempt = { id: current.id, scheduleVersion: current.scheduleVersion + 1, notified: false };
+    const attempt = { id: base.id, scheduleVersion: base.scheduleVersion + 1, notified: false };
     submitting = attempt;
+    let reviewed = false;
     try {
-      const schedule = await cards.review(current, rating);
+      const next = await schedule({ rating, reviewedAt, lastReviewedAt: base.lastReviewedAt, memory: base.memory });
+      if (closed || current !== base) return;
+      const saved = await cards.review(base, { ...next, rating, reviewedAt });
       if (closed) return;
-      lastReview = schedule;
-      const due = performance.now() + (schedule.dueAt - schedule.lastReviewedAt);
+      lastReview = saved;
+      const due = seenAt + (saved.dueAt - serverNow);
       nextRefresh = Math.min(nextRefresh ?? due, due);
-
-      // A successful review leaves the due queue until its new due time. Read
-      // from the live head again only once the local batch has been consumed.
-      const queued = refreshPending ? null : batch;
-      const [next, ...remaining] = queued?.remaining ?? [];
-      showCard(next ?? null);
-      if (queued) batch = { remaining, hasMore: queued.hasMore };
-      refreshPending = !queued || (!next && queued.hasMore);
+      showCard(null);
+      reviewed = true;
     } catch (error) {
       if (closed) return;
       if (error instanceof ReviewUnavailableError) {
@@ -99,6 +118,11 @@
     } finally {
       submitting = null;
       if (refreshPending) void refresh();
+      else if (reviewed) {
+        if (!batch || (nextRefresh !== null && nextRefresh <= performance.now())) void refresh();
+        else if (batch.remaining.length) void loadReview(true);
+        else if (batch.hasMore) void refresh();
+      }
     }
   }
 

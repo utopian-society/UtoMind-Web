@@ -6,6 +6,7 @@
 /worker/build/
 /tests/harness/worker/build/
 /web/src/generated/owner-kdf/
+/web/src/generated/review-scheduler/
 
 # Wrangler state, local configuration, and secrets
 .wrangler/

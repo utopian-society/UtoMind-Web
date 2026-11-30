@@ -4,14 +4,15 @@
   "type": "module",
   "engines": { "node": "^24.0.0" },
   "scripts": {
-    "build": "npm run build:kdf && vite build",
+    "build": "npm run build:kdf && npm run build:review && vite build",
     "build:kdf": "sh web/build-kdf.sh",
+    "build:review": "sh web/build-review.sh",
     "build:deploy": "node scripts/build-deploy.mjs",
     "build:worker": "cd worker && worker-build --release --locked",
-    "check": "npm run build:kdf && svelte-check --tsconfig ./tsconfig.json",
+    "check": "npm run build:kdf && npm run build:review && svelte-check --tsconfig ./tsconfig.json",
     "db:migrate": "WRANGLER_SEND_METRICS=false wrangler d1 migrations apply DB --local --persist-to \"${UTOMIND_EDGE_STATE:-.artifacts/edge-state}\"",
     "dev": "npm run build && npm run build:worker && npm run db:migrate && WRANGLER_SEND_METRICS=false wrangler dev --local --ip 127.0.0.1 --port \"${UTOMIND_EDGE_PORT:-8788}\" --inspector-port 0 --persist-to \"${UTOMIND_EDGE_STATE:-.artifacts/edge-state}\" --show-interactive-dev-session=false",
-    "dev:fixture": "node tests/harness/dev.mjs",
+    "dev:fixture": "npm run build:review && node tests/harness/dev.mjs",
     "test:install": "PLAYWRIGHT_BROWSERS_PATH=$PWD/.artifacts/playwright playwright install --only-shell chromium",
     "test": "PLAYWRIGHT_BROWSERS_PATH=$PWD/.artifacts/playwright playwright test"
   },
