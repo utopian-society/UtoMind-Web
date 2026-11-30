@@ -4,7 +4,7 @@
   import ContentField from './ContentField.svelte';
   import SavedCardEditor from './SavedCardEditor.svelte';
   import type { AiSettingsRepository } from './lib/ai-settings';
-  import type { CardDocument } from './lib/card-content';
+  import { makeCardDocument, type CardDocument } from './lib/card-content';
   import { loadCardRewriteSource, StaleCardSourceError, type CardRewriteSource } from './lib/card-generation';
   import { checkCardSources, type CardSourceCheck } from './lib/card-source-check';
   import { CardChangedError, type CardRepository, type SavedCard } from './lib/cards';
@@ -175,7 +175,9 @@
             {initial}
             {saving}
             submitDisabled={staleEdit}
-            onsave={(sides, resetProgress) => saveCard(card, { ...initial, ...sides }, resetProgress)}
+            onsave={(sides, resetProgress) => saveCard(
+              card, makeCardDocument(sides, initial.source, initial.schemaVersion), resetProgress,
+            )}
             oncancel={() => editCard(null)}
           />
         {/if}

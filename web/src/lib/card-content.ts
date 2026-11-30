@@ -10,7 +10,7 @@ export type CardReference = Readonly<{
   fingerprint: string;
 }>;
 export type CardSourceReferences = Readonly<{ noteId: string; version: number; references: readonly CardReference[] }>;
-export type CardDocument = CardSides & Readonly<{ schemaVersion: 1; source: CardSourceReferences }>;
+export type CardDocument = CardSides & Readonly<{ schemaVersion: 1 | 2; source: CardSourceReferences }>;
 
 export const SUMMARY_REFERENCE_ID = 'summary';
 // Keep the encrypted card size stable if an acknowledged missing reference later reappears.
@@ -26,10 +26,31 @@ export function hasCardContent(content: StructuredContent): boolean {
   return contentParts(content).some(({ source }) => source.trim() !== '');
 }
 
-export function readCardSide(value: unknown): StructuredContent {
-  const content = readStructuredContent(value);
+export function readCardSide(value: unknown, allowRichContent = false): StructuredContent {
+  const content = readStructuredContent(value, allowRichContent);
   if (!hasCardContent(content)) throw new Error('Empty card side');
   return content;
+}
+
+function usesRichContent(content: StructuredContent): boolean {
+  return content.some((block) => {
+    switch (block.type) {
+      case 'paragraph': return 'inlines' in block;
+      case 'formula': return false;
+      case 'list': return block.items.some((item) => !('text' in item));
+      case 'table': return block.rows.some((row) => row.some((cell) => !('text' in cell)));
+    }
+  });
+}
+
+export function makeCardDocument(
+  { front, back }: CardSides,
+  source: CardSourceReferences,
+  previousSchemaVersion: CardDocument['schemaVersion'] = 1,
+): CardDocument {
+  // Flat v1 cards can be saved again in their original format.
+  const schemaVersion = previousSchemaVersion === 2 || usesRichContent(front) || usesRichContent(back) ? 2 : 1;
+  return { schemaVersion, front, back, source };
 }
 
 function readSource(value: unknown): CardSourceReferences {
@@ -61,9 +82,16 @@ function readSource(value: unknown): CardSourceReferences {
 
 export function readCardDocument(value: unknown): CardDocument {
   if (typeof value !== 'object' || value === null || Object.keys(value).length !== 4
-    || !('schemaVersion' in value) || value.schemaVersion !== 1
+    || !('schemaVersion' in value) || (value.schemaVersion !== 1 && value.schemaVersion !== 2)
     || !('front' in value) || !('back' in value) || !('source' in value)) {
     throw new Error('Invalid card document');
   }
-  return { schemaVersion: 1, front: readCardSide(value.front), back: readCardSide(value.back), source: readSource(value.source) };
+  const { schemaVersion } = value;
+  const allowRichContent = schemaVersion === 2;
+  return {
+    schemaVersion,
+    front: readCardSide(value.front, allowRichContent),
+    back: readCardSide(value.back, allowRichContent),
+    source: readSource(value.source),
+  };
 }
