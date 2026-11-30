@@ -2,8 +2,8 @@
   import { tick } from 'svelte';
   import FormulaPreview from './FormulaPreview.svelte';
   import {
-    findContentFormula, newContentBlock, newContentText, replaceContentBody, replaceContentFormula, selectedContent,
-    type ContentBlock, type ContentBody, type ContentFormula, type ContentList, type ContentSelection, type ContentTable,
+    findContentBlock, findContentFormula, newContentBlock, newContentText, replaceContentBody, replaceContentFormula, selectedContent,
+    type ContentBlock, type ContentBody, type ContentEntry, type ContentFormula, type ContentList, type ContentSelection, type ContentTable,
     type StructuredContent,
   } from './lib/structured-content';
 
@@ -38,7 +38,8 @@
   }
 
   function replaceBlock(next: ContentBlock) {
-    onedit?.(content.map((block) => block.id === next.id ? next : block));
+    const location = findContentBlock(content, next.id);
+    if (location) onedit?.(location.replace([next]));
   }
 
   function replaceBody(block: ContentBlock, body: ContentBody) {
@@ -64,8 +65,13 @@
 
   async function removeFormula() {
     if (!editingFormula) return;
+    const body = editingFormula.body;
     onedit?.(replaceContentFormula(content, editingFormula, null));
     editingFormulaId = undefined;
+    if (body) {
+      await focusText(body.inlines.find((part) => part.type === 'text')?.id ?? body.id);
+      return;
+    }
     await tick();
     field.querySelector<HTMLTextAreaElement>('textarea[data-content-text-id]')?.focus();
   }
@@ -80,14 +86,15 @@
     field.querySelector<HTMLTextAreaElement>(`textarea[data-content-text-id="${id}"]`)?.focus();
   }
 
-  function removeBlock(id: string) {
-    const remaining = content.filter((block) => block.id !== id);
-    if (remaining.length > 0) {
-      onedit?.(remaining);
-    } else {
+  function removeBlock(id: string, siblings: StructuredContent) {
+    const location = findContentBlock(content, id);
+    if (!location) return;
+    if (siblings.length === 1) {
       const paragraph = newContentBlock('paragraph');
-      onedit?.([paragraph]);
+      onedit?.(location.replace([paragraph]));
       void focusText(paragraph.id);
+    } else {
+      onedit?.(location.replace([]));
     }
   }
 
@@ -170,12 +177,17 @@
   {/if}
 {/snippet}
 
-<div class="content-field" bind:this={field}>
-  <div class="content-label">{label}</div>
-  {#each content as block, index (block.id)}
-    <div class="content-block" data-content-block-id={block.id} data-content-block-type={block.type} onfocusin={(event) => {
-      onactivate?.(block.id, event.target instanceof HTMLTextAreaElement ? event.target : undefined);
-    }}>
+{#snippet entryBody(name: string, entry: ContentEntry, block: ContentBlock)}
+  {#if 'blocks' in entry}
+    <div class="entry-blocks">{@render blockGroup(entry.blocks, name)}</div>
+  {:else}
+    {@render textBody(name, entry, (next) => replaceBody(block, next))}
+  {/if}
+{/snippet}
+
+{#snippet blockGroup(blocks: StructuredContent, label: string, placeholder?: string)}
+  {#each blocks as block, index (block.id)}
+    <div class="content-block" data-content-block-id={block.id} data-content-block-type={block.type}>
       {#if block.type === 'paragraph'}
         {@render textBody(index === 0 ? label : `${label} · 段落 ${index + 1}`, block,
           (next) => replaceBody(block, next), index === 0 ? placeholder : undefined)}
@@ -195,9 +207,9 @@
       {:else if block.type === 'list'}
         <ul aria-label={`${label} · 清單 ${index + 1}`}>
           {#each block.items as item, itemIndex (item.id)}
-            <li>
+            <li data-content-entry-id={item.id}>
               <div class:list-item-editor={onedit || onmark}>
-                {@render textBody(`清單項目 ${itemIndex + 1}`, item, (next) => replaceBody(block, next))}
+                <div class="list-item-body">{@render entryBody(`清單項目 ${itemIndex + 1}`, item, block)}</div>
                 {#if onedit && block.items.length > 1}
                   <button
                     type="button"
@@ -220,9 +232,8 @@
               {#each block.rows as row, rowIndex (row[0].id)}
                 <tr>
                   {#each row as cell, columnIndex (cell.id)}
-                    <td>
-                      {@render textBody(`第 ${rowIndex + 1} 列第 ${columnIndex + 1} 欄`, cell,
-                        (next) => replaceBody(block, next))}
+                    <td data-content-entry-id={cell.id}>
+                      {@render entryBody(`第 ${rowIndex + 1} 列第 ${columnIndex + 1} 欄`, cell, block)}
                     </td>
                   {/each}
                 </tr>
@@ -249,16 +260,26 @@
           </div>
         {/if}
       {/if}
-      {#if onedit && (content.length > 1 || block.type !== 'paragraph')}
+      {#if onedit && (blocks.length > 1 || block.type !== 'paragraph')}
         <button
           type="button"
           class="edit-control remove-block"
           aria-label={`移除區塊 ${index + 1}`}
-          onclick={() => removeBlock(block.id)}
+          onclick={() => removeBlock(block.id, blocks)}
         >移除區塊</button>
       {/if}
     </div>
   {/each}
+{/snippet}
+
+<div class="content-field" bind:this={field} onfocusin={(event) => {
+  if (!(event.target instanceof Element)) return;
+  const block = event.target.closest<HTMLElement>('[data-content-block-id]');
+  const id = block?.dataset.contentBlockId;
+  if (id) onactivate?.(id, event.target instanceof HTMLTextAreaElement ? event.target : undefined);
+}}>
+  <div class="content-label">{label}</div>
+  {@render blockGroup(content, label, placeholder)}
   {#if onedit && editingFormula}
     <div class="formula-editor" role="group" aria-label="編輯 LaTeX" onfocusin={() => onactivate?.(editingFormula.blockId, latexInput)}>
       <textarea aria-label={`${label} · LaTeX`} data-content-latex-id={editingFormula.formula.id} bind:this={latexInput}
@@ -287,6 +308,7 @@
   .content-field { display: grid; align-content: start; gap: 0.6rem; min-width: 0; }
   .content-label { display: var(--content-label-display, block); color: var(--ink); font-size: 0.95rem; font-weight: 650; }
   .content-block { display: grid; gap: 0.4rem; min-width: 0; }
+  .entry-blocks { display: grid; gap: 0.4rem; min-width: 0; }
   .content-block:not([data-content-block-type='paragraph']) {
     padding: 0.6rem;
     border: 1px solid var(--edge);
@@ -333,9 +355,9 @@
   ul { margin: 0; padding-inline-start: 1.25rem; }
   li + li { margin-block-start: 0.35rem; }
   .list-item-editor { display: flex; align-items: start; gap: 0.35rem; }
+  .list-item-body { flex: 1; min-width: 0; }
   .list-item-editor textarea:not(.mixed) { min-width: 0; min-height: 2.7rem; padding: 0.45rem; }
-  .list-item-editor .content-text { min-width: 0; }
-  .list-item-editor button { flex: none; }
+  .list-item-editor > .edit-control { flex: none; }
 
   .table-scroll { overflow-x: auto; }
   table { width: 100%; border-collapse: collapse; }

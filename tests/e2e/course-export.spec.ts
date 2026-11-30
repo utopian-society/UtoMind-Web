@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { expect, test, type Request } from '@playwright/test';
 import { encryptJson, importContentKeys } from '../../web/src/lib/content-crypto';
-import type { CornellNote } from '../../web/src/lib/cornell';
+import { newCornellNote, type CornellNote } from '../../web/src/lib/cornell';
 import { fixtureKey, secondDevice } from './cards/support';
 import { courseButton, createCourse, enterTestCourse, exportMarkdown, opaqueEnvelope, ownerHeaders } from './course-support';
 
@@ -115,6 +115,42 @@ test('下載課程最新已存的完整筆記，保留各種區塊並將輸入�
   } finally {
     await other.close();
   }
+});
+
+test('巢狀課程匯出同時保留 Markdown 清單內表格與靜態 HTML 儲存格內清單', async ({ page }) => {
+  const name = '巢狀匯出課程';
+  await page.goto('/');
+  await page.getByRole('button', { name: /知識學習/ }).click();
+  const courseId = await createCourse(page, name);
+  const { dataKey } = await importContentKeys(Buffer.from(await fixtureKey(page), 'base64'));
+  const id = randomUUID();
+  const latex = String.raw`\text{<&>}`;
+  const document: CornellNote = { ...newCornellNote(), title: '巢狀匯出', summary: [
+    { id: 'outer-list', type: 'list', items: [{ id: 'outer-item', blocks: [
+      { id: 'list-prefix', type: 'paragraph', text: '清單前文' },
+      { id: 'inner-table', type: 'table', rows: [[{ id: 'inner-cell', text: '表中資料' }], [{ id: 'inner-row', text: '另一列' }]] },
+      { id: 'list-suffix', type: 'paragraph', text: '清單後文' },
+    ] }] },
+    { id: 'outer-table', type: 'table', rows: [[{ id: 'header', text: '表頭' }], [{ id: 'outer-cell', blocks: [
+      { id: 'table-prefix', type: 'paragraph', text: '<em>表中前文 & 字面標籤</em>\n\n另一行' },
+      { id: 'inner-list', type: 'list', items: [{ id: 'inner-item', inlines: [
+        { id: 'inner-text', type: 'text', text: '<b>項目</b>' }, { id: 'latex', type: 'formula', latex, display: 'display' },
+      ] }] },
+      { id: 'table-suffix', type: 'paragraph', text: '表中後文' },
+    ] }]] },
+    { id: 'final', type: 'paragraph', text: '表格之外的文字' },
+  ] };
+  const envelope = await encryptJson(dataKey, `cornell-note:${id}`, document);
+  expect((await page.request.put(`/api/notes/${id}`, {
+    headers: ownerHeaders, data: { ...envelope, courseId, courseVersion: 1, baseVersion: 0 },
+  })).ok()).toBe(true);
+  await courseButton(page, name).click();
+
+  const { filename, markdown } = await exportMarkdown(page);
+  expect(filename).toBe(`${name}.md`);
+  expect(markdown).toContain('- 清單前文\n\n  | 表中資料 |\n  | --- |\n  | 另一列 |\n\n  清單後文');
+  expect(markdown).toMatch(/<table>.*<td>.*&lt;em&gt;表中前文 &amp; 字面標籤&lt;\/em&gt;&#10;&#10;另一行.*<ul><li>.*&lt;b&gt;項目&lt;\/b&gt;.*<pre><code class="language-latex">\\text\{&lt;&amp;&gt;\}<\/code><\/pre>.*<\/li><\/ul>.*表中後文.*<\/td>.*<\/table>\n\n表格之外的文字\n\n## 卡片/);
+  expect(markdown).not.toMatch(/<em>|<b>|<script|<iframe|src=|href=/);
 });
 
 test('讀取、解密或組檔失敗都不下載部分檔案，問題排除後可重試', async ({ page }) => {

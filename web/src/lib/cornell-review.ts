@@ -2,20 +2,21 @@ import { sha256Json } from './content-crypto';
 import type { CornellNote, CornellRow } from './cornell';
 import type { SavedNote } from './notes';
 import {
-  contentInlines, contentParts, textareaText, type ContentBody, type ContentFormula, type ContentSelection,
+  contentInlines, contentParts, textareaText, type ContentBody, type ContentEntry, type ContentFormula, type ContentSelection,
   type ContentTextSplit, type StructuredContent,
 } from './structured-content';
 
 type QuestionInline = Readonly<{ type: 'text'; text: string }> | Omit<ContentFormula, 'id'>;
 type QuestionInlines = Readonly<{ inlines: readonly QuestionInline[] }>;
 type QuestionBody = string | QuestionInlines;
+type QuestionEntry = QuestionBody | Readonly<{ blocks: readonly QuestionBlock[] }>;
 
 export type QuestionBlock =
   | Readonly<{ type: 'paragraph'; text: string }>
   | (Readonly<{ type: 'paragraph' }> & QuestionInlines)
   | Readonly<{ type: 'formula'; latex: string }>
-  | Readonly<{ type: 'list'; items: readonly QuestionBody[] }>
-  | Readonly<{ type: 'table'; rows: readonly (readonly QuestionBody[])[] }>;
+  | Readonly<{ type: 'list'; items: readonly QuestionEntry[] }>
+  | Readonly<{ type: 'table'; rows: readonly (readonly QuestionEntry[])[] }>;
 
 type QuestionRow = Readonly<{
   id: string;
@@ -114,12 +115,16 @@ function bodyPassages(body: QuestionBody): readonly string[] {
   return typeof body === 'string' ? [body] : body.inlines.map((part) => part.type === 'text' ? part.text : part.latex);
 }
 
+function entryPassages(entry: QuestionEntry): readonly string[] {
+  return typeof entry !== 'string' && 'blocks' in entry ? entry.blocks.flatMap(questionPassages) : bodyPassages(entry);
+}
+
 export function questionPassages(block: QuestionBlock): readonly string[] {
   switch (block.type) {
     case 'paragraph': return bodyPassages('text' in block ? block.text : block);
     case 'formula': return [block.latex];
-    case 'list': return block.items.flatMap(bodyPassages);
-    case 'table': return block.rows.flatMap((row) => row.flatMap(bodyPassages));
+    case 'list': return block.items.flatMap(entryPassages);
+    case 'table': return block.rows.flatMap((row) => row.flatMap(entryPassages));
   }
 }
 
@@ -153,7 +158,20 @@ function questionField(content: StructuredContent, corrections?: Map<string, Loc
     return { inlines };
   }
 
-  const hasBody = (value: QuestionBody) => typeof value === 'string' ? hasText(value) : true;
+  function entryValue(entry: ContentEntry): QuestionEntry {
+    if (!('blocks' in entry)) return body(entry);
+    const blocks = questionField(entry.blocks, corrections);
+    if (blocks.length === 0) return '';
+    if (blocks.length === 1) {
+      // Wrapping existing text or a formula in a single paragraph does not change the evidence.
+      const [only] = blocks;
+      if (only.type === 'paragraph') return 'text' in only ? only.text : { inlines: only.inlines };
+      if (only.type === 'formula') return { inlines: [{ ...only, display: 'display' }] };
+    }
+    return { blocks };
+  }
+
+  const hasBody = (value: QuestionEntry) => typeof value === 'string' ? hasText(value) : true;
   return content.flatMap((block): QuestionBlock[] => {
     switch (block.type) {
       case 'paragraph': {
@@ -171,11 +189,11 @@ function questionField(content: StructuredContent, corrections?: Map<string, Loc
         return hasText(latex) ? [{ type: 'formula', latex }] : [];
       }
       case 'list': {
-        const items = block.items.map(body).filter(hasBody);
+        const items = block.items.map(entryValue).filter(hasBody);
         return items.length > 0 ? [{ type: 'list', items }] : [];
       }
       case 'table': {
-        const rows = block.rows.map((row) => row.map(body));
+        const rows = block.rows.map((row) => row.map(entryValue));
         return rows.some((row) => row.some(hasBody)) ? [{ type: 'table', rows }] : [];
       }
     }

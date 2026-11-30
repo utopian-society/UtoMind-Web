@@ -1,7 +1,7 @@
 import type { CardSides } from './card-content';
 import type { CornellNote } from './cornell';
 import type { CourseExportSnapshot } from './courses';
-import { selectedContent, textareaText, type ContentBlock, type ContentBody, type StructuredContent } from './structured-content';
+import { selectedContent, textareaText, type ContentBlock, type ContentBody, type ContentEntry, type StructuredContent } from './structured-content';
 
 function escapeText(text: string): string {
   return text.replace(/[\\`*_[\]<>~$#&]/g, '\\$&')
@@ -66,40 +66,70 @@ function htmlText(text: string): string {
     .replaceAll('\r', '&#13;').replaceAll('\n', '&#10;');
 }
 
+function htmlFormula(latex: string, display: boolean): string {
+  const source = `<code class="language-latex">${htmlText(latex)}</code>`;
+  return display ? `<pre>${source}</pre>` : source;
+}
+
 function htmlBody(body: ContentBody): string {
   if ('text' in body) return `<div style="white-space:pre-wrap">${htmlText(body.text)}</div>`;
-  const parts = body.inlines.map((part) => {
-    if (part.type === 'text') return htmlText(part.text);
-    const source = `<code class="language-latex">${htmlText(part.latex)}</code>`;
-    return part.display === 'display' ? `<pre>${source}</pre>` : source;
-  });
+  const parts = body.inlines.map((part) => part.type === 'text' ? htmlText(part.text) : htmlFormula(part.latex, part.display === 'display'));
   return `<div style="white-space:pre-wrap">${parts.join('')}</div>`;
 }
 
-function htmlTable(rows: readonly (readonly ContentBody[])[]): string {
-  const row = (cells: readonly ContentBody[], tag: 'th' | 'td') =>
-    `<tr>${cells.map((cell) => `<${tag}>${htmlBody(cell)}</${tag}>`).join('')}</tr>`;
+function htmlEntry(entry: ContentEntry): string {
+  return 'blocks' in entry ? entry.blocks.map(htmlBlock).join('') : htmlBody(entry);
+}
+
+function htmlTable(rows: readonly (readonly ContentEntry[])[]): string {
+  const row = (cells: readonly ContentEntry[], tag: 'th' | 'td') =>
+    `<tr>${cells.map((cell) => `<${tag}>${htmlEntry(cell)}</${tag}>`).join('')}</tr>`;
   const [header, ...body] = rows;
   return `<table><thead>${row(header, 'th')}</thead><tbody>${body.map((cells) => row(cells, 'td')).join('')}</tbody></table>`;
 }
 
-function renderBlock(block: ContentBlock, index: number): string {
+function htmlBlock(block: ContentBlock): string {
   switch (block.type) {
-    case 'paragraph': return 'text' in block ? paragraph(block.text) : markdownBody(block) ?? htmlBody(block);
+    case 'paragraph': return htmlBody(block);
+    case 'formula': return htmlFormula(block.latex, true);
+    case 'list': return `<ul>${block.items.map((item) => `<li>${htmlEntry(item)}</li>`).join('')}</ul>`;
+    case 'table': return htmlTable(block.rows);
+  }
+}
+
+function markdownListItem(item: ContentEntry, marker: string): string | null {
+  if (!('blocks' in item)) {
+    const text = markdownBody(item);
+    return text === null ? null : `${marker} ${text}`;
+  }
+  const blocks = item.blocks.map(markdownBlock);
+  if (blocks.includes(null)) return null;
+  // GFM can retain a table inside a list item with indented continuation lines.
+  const text = blocks.filter((block) => block !== '').join('\n\n');
+  return `${marker} ${text.replace(/\n(?=[^\n])/g, '\n  ')}`;
+}
+
+function markdownCell(cell: ContentEntry): string | null {
+  if (!('blocks' in cell)) return markdownBody(cell, true);
+  // A pipe table cell cannot contain separate blocks.
+  const [block] = cell.blocks;
+  return cell.blocks.length === 1 && block.type === 'paragraph' ? markdownBody(block, true) : null;
+}
+
+function markdownBlock(block: ContentBlock, index: number): string | null {
+  switch (block.type) {
+    case 'paragraph': return 'text' in block ? paragraph(block.text) : markdownBody(block);
     case 'formula': return formula(block.latex);
     case 'list': {
-      const items = block.items.map((item) => markdownBody(item));
-      if (items.includes(null)) {
-        return `<ul>${block.items.map((item) => `<li>${htmlBody(item)}</li>`).join('')}</ul>`;
-      }
       // Distinct markers keep adjacent lists from merging into one Markdown list.
       const marker = index % 2 === 0 ? '-' : '*';
-      return items.map((item) => `${marker} ${item}`).join('\n');
+      const items = block.items.map((item) => markdownListItem(item, marker));
+      return items.includes(null) ? null : items.join('\n');
     }
     case 'table': {
       const row = (cells: readonly (string | null)[]) => `| ${cells.join(' | ')} |`;
-      const rows = block.rows.map((cells) => cells.map((cell) => markdownBody(cell, true)));
-      if (rows.some((cells) => cells.includes(null))) return htmlTable(block.rows);
+      const rows = block.rows.map((cells) => cells.map(markdownCell));
+      if (rows.some((cells) => cells.includes(null))) return null;
       const [header, ...body] = rows.map(row);
       return [header, row(block.rows[0].map(() => '---')), ...body].join('\n');
     }
@@ -107,7 +137,7 @@ function renderBlock(block: ContentBlock, index: number): string {
 }
 
 function renderContent(content: StructuredContent): string {
-  return content.map(renderBlock).join('\n\n');
+  return content.map((block, index) => markdownBlock(block, index) ?? htmlBlock(block)).join('\n\n');
 }
 
 function renderNote(note: CornellNote): string {

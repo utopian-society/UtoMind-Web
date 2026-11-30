@@ -4,7 +4,7 @@ import { decryptJson, encryptJson, importContentKeys } from '../../web/src/lib/c
 import { newCornellNote, newCornellRow } from '../../web/src/lib/cornell';
 import { getQuestionSource } from '../../web/src/lib/cornell-review';
 import { createNoteRepository } from '../../web/src/lib/notes';
-import type { StructuredContent } from '../../web/src/lib/structured-content';
+import type { ContentBlock, StructuredContent } from '../../web/src/lib/structured-content';
 import fixture from '../harness/fixture.json' with { type: 'json' };
 import { courseButton, createCourse, createOpaqueCourse, ownerHeaders } from './course-support';
 
@@ -37,6 +37,42 @@ test('筆記儲存拒絕非法結構，原密文與已存版本仍可讀取', as
 
   expect(await (await request.get(path, { headers: ownerHeaders })).json()).toEqual(original);
   expect(await notes.load(id)).toEqual({ id, version: 1, ...course, courseStatus: 'active', document });
+});
+
+test('筆記儲存接受清單與表格互嵌，拒絕同一路徑重複出現同類區塊', async ({ baseURL, request }) => {
+  const courseId = await createOpaqueCourse(request);
+  const notes = createNoteRepository(await importContentKeys(randomBytes(32)), (path, init) => fetch(new URL(path, baseURL), {
+    ...init, headers: { ...init?.headers, ...ownerHeaders },
+  }));
+  const id = randomUUID();
+  const course = { courseId, courseVersion: 1 };
+  const list = (id: string, block: ContentBlock): ContentBlock => ({
+    id, type: 'list', items: [{ id: `${id}-item`, blocks: [block] }],
+  });
+  const table = (id: string, block: ContentBlock): ContentBlock => ({
+    id, type: 'table', rows: [[{ id: `${id}-cell`, blocks: [block] }]],
+  });
+  const paragraph = (id: string): ContentBlock => ({ id, type: 'paragraph', text: '內容' });
+  const document = {
+    ...newCornellNote(), summary: [
+      list('a', table('b', paragraph('c'))),
+      list('d', table('e', paragraph('f'))),
+      table('g', list('h', paragraph('i'))),
+    ],
+  };
+  await notes.save(id, document, course, 0);
+
+  for (const block of [
+    list('a', list('b', paragraph('c'))),
+    table('a', table('b', paragraph('c'))),
+    list('a', table('b', list('c', paragraph('d')))),
+    table('a', list('b', table('c', paragraph('d')))),
+  ]) {
+    await expect(notes.save(id, { ...document, summary: [block] }, course, 1)).rejects.toThrow('Invalid structured content nesting');
+  }
+  await expect(notes.save(id, { ...document, summary: [list('a', paragraph('a-item'))] }, course, 1))
+    .rejects.toThrow('Invalid structured content ID');
+  expect(await notes.load(id)).toMatchObject({ version: 1, document });
 });
 
 test('解密後拒絕未定義的內容區塊類型', async ({ baseURL, request }) => {
