@@ -3,6 +3,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
+use worker::d1::serde_wasm_bindgen;
+use worker::js_sys::Promise;
+use worker::wasm_bindgen::{self, JsValue, prelude::wasm_bindgen};
+use worker::wasm_bindgen_futures::JsFuture;
+use worker::web_sys;
 use worker::{D1Database, D1PreparedStatement, Env, Error, Method, Request, Response, Result};
 
 use crate::http::{ApiResult, Envelope, Problem, read_json, respond_no_store};
@@ -13,6 +18,18 @@ const LOGIN_PATH: &str = "/api/auth/login";
 const SESSION_PATH: &str = "/api/auth/session";
 const SESSION_COOKIE: &str = "__Host-utomind-session";
 const SESSION_AGE_SECONDS: u64 = 30 * 24 * 60 * 60;
+
+#[wasm_bindgen(module = "/js/owner-session.js")]
+extern "C" {
+    #[wasm_bindgen(catch, js_name = secureRequest)]
+    fn secure_request_js(request: &web_sys::Request) -> std::result::Result<bool, JsValue>;
+
+    #[wasm_bindgen(catch, js_name = sameOrigin)]
+    fn same_origin_js(request: &web_sys::Request) -> std::result::Result<bool, JsValue>;
+
+    #[wasm_bindgen(js_name = authenticateOwner)]
+    fn authenticate_owner_js(request: &web_sys::Request, env: &JsValue, now: f64) -> Promise;
+}
 
 /// A verified D1 session. The ID is independent of the bearer cookie and its digest.
 #[derive(Deserialize, Serialize)]
@@ -78,17 +95,11 @@ pub async fn serve_owner_app(
 
 /// Check the browser Origin on writes and on any cookie-authenticated socket upgrade.
 pub fn same_origin(request: &Request) -> Result<bool> {
-    if !secure_origin(request)? {
-        return Ok(false);
-    }
-    let origin = request.url()?.origin().ascii_serialization();
-    Ok(request.headers().get("Origin")?.as_deref() == Some(&origin))
+    same_origin_js(request.inner()).map_err(Error::from)
 }
 
 fn secure_origin(request: &Request) -> Result<bool> {
-    let url = request.url()?;
-    Ok(url.scheme() == "https"
-        || (url.scheme() == "http" && matches!(url.host_str(), Some("127.0.0.1" | "localhost"))))
+    secure_request_js(request.inner()).map_err(Error::from)
 }
 
 fn needs_origin(request: &Request) -> bool {
@@ -104,26 +115,14 @@ pub async fn authenticate_owner(
     env: &Env,
     now: u64,
 ) -> Result<Option<OwnerSession>> {
-    let token = request.headers().get("Cookie")?.and_then(|cookies| {
-        cookies
-            .split(';')
-            .filter_map(|entry| entry.trim().split_once('='))
-            .find(|(name, _)| *name == SESSION_COOKIE)
-            .and_then(|(_, value)| decode::<32>(value))
-    });
-    let Some(token) = token else { return Ok(None) };
-
-    env.d1("DB")?
-        .prepare(
-            "SELECT id, expires_at FROM owner_sessions
-         WHERE token_digest = ?1 AND revoked_at IS NULL AND expires_at > ?2",
-        )
-        .bind(&[
-            BASE64URL.encode(Sha256::digest(token)).into(),
-            (now as f64).into(),
-        ])?
-        .first(None)
-        .await
+    let session = JsFuture::from(authenticate_owner_js(
+        request.inner(),
+        env.as_ref(),
+        now as f64,
+    ))
+    .await
+    .map_err(Error::from)?;
+    Ok(serde_wasm_bindgen::from_value(session)?)
 }
 
 async fn route(

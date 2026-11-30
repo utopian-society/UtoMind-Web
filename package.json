@@ -8,7 +8,7 @@
     "build:kdf": "sh web/build-kdf.sh",
     "build:review": "sh web/build-review.sh",
     "build:deploy": "node scripts/build-deploy.mjs",
-    "build:worker": "cd worker && worker-build --release --locked",
+    "build:worker": "node scripts/build-worker.mjs",
     "check": "npm run build:kdf && npm run build:review && svelte-check --tsconfig ./tsconfig.json",
     "db:migrate": "WRANGLER_SEND_METRICS=false wrangler d1 migrations apply DB --local --persist-to \"${UTOMIND_EDGE_STATE:-.artifacts/edge-state}\"",
     "dev": "npm run build && npm run build:worker && npm run db:migrate && WRANGLER_SEND_METRICS=false wrangler dev --local --ip 127.0.0.1 --port \"${UTOMIND_EDGE_PORT:-8788}\" --inspector-port 0 --persist-to \"${UTOMIND_EDGE_STATE:-.artifacts/edge-state}\" --show-interactive-dev-session=false",
