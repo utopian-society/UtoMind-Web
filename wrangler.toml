@@ -5,8 +5,8 @@ compatibility_flags = ["global_fetch_strictly_public", "cache_option_overrides_c
 preview_urls = false
 
 [vars]
-# Keep disabled until the authorized Workers Free acceptance verifies public egress.
-AI_RELAY_ENABLED = "false"
+AI_RELAY_ENABLED = "true"
+# List every App hostname, comma-separated. An empty list keeps relay unavailable.
 AI_RELAY_APP_HOSTS = ""
 
 [observability]

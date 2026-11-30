@@ -12,6 +12,9 @@ use review::Rating;
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use store::CardStore;
+use worker::js_sys::JsString;
+use worker::wasm_bindgen::{self, JsValue, prelude::wasm_bindgen};
+use worker::web_sys::{self, ResponseInit};
 use worker::{Env, Method, Request, Response};
 
 const CARDS_PATH: &str = "/api/cards";
@@ -64,6 +67,16 @@ struct ReviewSubmission {
 #[derive(Serialize)]
 struct CardList {
     cards: Vec<Box<RawValue>>,
+}
+
+#[wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(extends = web_sys::Response, js_name = Response)]
+    type StringResponse;
+
+    // The web-sys string constructor takes &str, which would copy the batch into Wasm.
+    #[wasm_bindgen(constructor, catch)]
+    fn new(body: &JsString, init: &ResponseInit) -> Result<StringResponse, JsValue>;
 }
 
 #[derive(Default)]
@@ -137,9 +150,11 @@ pub(crate) async fn route(
         }
         let opened = OpenReview::from_query(&request)?;
         let batch = CardStore::new(env.d1("DB")?).due(now(), &opened).await?;
-        return Ok(Response::builder()
+        let init = Response::builder()
             .with_header("Content-Type", "application/json")?
-            .fixed(batch.into_bytes()));
+            .into();
+        let response = StringResponse::new(&batch, &init).map_err(worker::Error::from)?;
+        return Ok(web_sys::Response::from(response).into());
     }
 
     let suffix = path.strip_prefix(CARD_PREFIX).ok_or(Problem::NotFound)?;

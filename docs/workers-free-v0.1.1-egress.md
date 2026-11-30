@@ -1,6 +1,6 @@
 # v0.1.1：Workers Free 公網出站驗收
 
-**2026-11-30｜工單 01 依現行門檻通過。** 隔離 Workers Free 重驗了公開 HTTPS 轉發、撤回、拒絕轉址和明文邊界；工單 02 可接續。正式環境的 `AI_RELAY_ENABLED="false"` 尚未變更。
+**2026-11-30｜工單 01 依現行門檻通過。** 隔離 Workers Free 重驗了公開 HTTPS 轉發、撤回、拒絕轉址和明文邊界；工單 02 可接續。現行正式 v0.1.0 部署的 `AI_RELAY_ENABLED="false"` 尚未變更。
 
 ## 現行驗收門檻
 
@@ -31,7 +31,7 @@ App 回應 Ray ID：列模型 `a626d28709d809d4-HKG`、chat `a626d29f7a8f09d4-HK
 
 以下保留原工單門檻、證據與設計複查。當時要求獨立證明平台連線前的位址判定，所記阻擋結論適用於當時的門檻。
 
-**2026-11-30｜工單 01 未通過。** 現有證據不足以確認託管 Workers 會在實際連線前拒絕非公網 IPv4／IPv6，且在 DNS 解析結果改變後仍會執行這項檢查。此項發版條件未滿足，工單 02 維持阻擋；正式環境保留 `AI_RELAY_ENABLED="false"` 與手動模式。
+**2026-11-30｜工單 01 首次驗收未通過。** 當時的證據不足以確認託管 Workers 會在實際連線前拒絕非公網 IPv4／IPv6，且在 DNS 解析結果改變後仍會執行這項檢查。因此工單 02 當時仍受阻，正式環境保留 `AI_RELAY_ENABLED="false"` 與手動模式。
 
 ### 隔離部署與既有證據
 
@@ -53,15 +53,15 @@ App 回應 Ray ID：列模型 `a626d28709d809d4-HKG`、chat `a626d29f7a8f09d4-HK
 - [Fetch 文件](https://developers.cloudflare.com/workers/runtime-apis/fetch/#fetch-a-hostname-in-a-partial-cname-zone)明示旗標在本機 `workerd` 不生效；[開源旗標原始碼](https://github.com/cloudflare/workerd/blob/8035f89db59cc678e73b83fb547b8294e4cc204d/src/workerd/io/compatibility-date.capnp#L507-L512)所述的預設私有 IP 過濾屬於開源執行環境，不能作為託管 Workers Free 的證據。
 - 首版對 DNS 指向文件位址的樣本，記錄 IPv4（`A`）上游 [`522`](https://developers.cloudflare.com/support/troubleshooting/http-status-codes/cloudflare-5xx-errors/error-522/) 逾時、IPv6（`AAAA`）上游 [`403`](https://developers.cloudflare.com/support/troubleshooting/http-status-codes/4xx-client-error/error-403/) 原因未獲歸因，App 均回 `502`。樣本沒有實際選用的目的 IP、連線前拒絕原因或 DNS 解析變動的紀錄；一次 DNS 預查也無法證明後續連線採用同一結果。
 
-解除阻擋須有適用於同一路徑及設定的 Cloudflare 官方說明或平台證據，證明實際連線前會拒絕非公網 IPv4／IPv6，且 DNS 解析結果改變時仍會執行這項檢查。
+依當時門檻，解除阻擋須有適用於同一路徑及設定的 Cloudflare 官方說明或平台證據，證明實際連線前會拒絕非公網 IPv4／IPv6，且 DNS 解析結果改變時仍會執行這項檢查。
 
 ### Cloudflare 支援機制的限制
 
-單一 Workers Free 部署須讓擁有者自填公開 HTTPS 的 OpenAI-compatible 供應商網址，無須部署者預先登錄供應商。轉發須保留原網域的 SNI 與 TLS 憑證主機名驗證，並在實際連線前拒絕非公網 IPv4／IPv6，包括 DNS 解析結果變動時。現有證據未顯示下列機制能同時滿足這些條件：
+單一 Workers Free 部署須讓擁有者自填公開 HTTPS 的 OpenAI-compatible 供應商網址，無須部署者預先登錄供應商。當時複查的條件包括保留原網域的 SNI 與 TLS 憑證主機名驗證，以及獨立證明在實際連線前拒絕非公網 IPv4／IPv6，包括 DNS 解析結果變動時。當時的證據未顯示下列機制能同時滿足這些條件：
 
 - **全域 `fetch()` 與 Node HTTP。** [Workers 不支援直接對 IP 發出 HTTP 子請求](https://developers.cloudflare.com/workers/platform/known-issues/#fetch-to-ip-addresses)；[`resolveOverride`](https://developers.cloudflare.com/workers/runtime-apis/request/#the-cf-property-requestinitcfproperties)只能在兩個主機名均位於自己的 zone 時改用另一個名稱解析，無法鎖定實際目的 IP。[Node HTTP](https://developers.cloudflare.com/workers/runtime-apis/nodejs/http/#request)沿用全域 `fetch()`，不支援 `lookup` 或 `createConnection`。
 - **TCP sockets。** [出站 TCP sockets 封鎖 Cloudflare IP](https://developers.cloudflare.com/workers/runtime-apis/tcp-sockets/#considerations)，無法涵蓋使用 Cloudflare [代理 DNS 記錄](https://developers.cloudflare.com/dns/proxy-status/#proxied-records)的公開供應商。
 - **代管轉發。** [VPC Service](https://developers.cloudflare.com/workers-vpc/configuration/vpc-services/) 和 [AI Gateway 自訂供應商](https://developers.cloudflare.com/ai-gateway/configuration/custom-providers/#create-a-custom-provider)須預先註冊目的地；[Dynamic Workers](https://developers.cloudflare.com/dynamic-workers/usage/egress-control/#intercept-outbound-requests) 和 [Outbound Workers](https://developers.cloudflare.com/cloudflare-for-platforms/workers-for-platforms/configuration/outbound-workers/) 可攔截請求，仍未提供可鎖定實際目的 IP 的 HTTP 路徑。
 - **Workers VPC Network + Gateway。** [此路徑支援公網出站](https://developers.cloudflare.com/workers-vpc/configuration/vpc-networks/#egress-to-the-public-internet)，但一般 Gateway Network／HTTP 封鎖在[初次 TCP SYN 送出之後](https://developers.cloudflare.com/cloudflare-one/traffic-controls/order-of-enforcement/#filter-tcp-syn-packets-with-cloudflare-network-firewall)才生效；封包層阻擋僅限 [Enterprise](https://developers.cloudflare.com/cloudflare-network-firewall/)，[Gateway Forward](https://developers.cloudflare.com/cloudflare-one/traffic-controls/integrate-workers/forward-traffic/#known-limitations) 會丟棄符合轉發政策的 Workers VPC 流量。DNS 的 [`Resolved IP`](https://developers.cloudflare.com/cloudflare-one/traffic-controls/dns-policies/#resolved-ip)比對解析回覆，文件未保證允許的位址就是每次實際連線所用的位址。
 
-**API 模式是 v0.1.1 的必要發版條件。** 工單 02 仍受阻，現階段 v0.1.1 不具發版資格；手動模式不能替代這項發版條件。
+**API 模式是 v0.1.1 的必要發版條件。** 依當時門檻，工單 02 曾受阻、v0.1.1 當時不具發版資格；手動模式不能替代這項發版條件。
