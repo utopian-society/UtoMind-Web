@@ -8,8 +8,10 @@ UtoMind-Web v0.1.0 是為單一擁有者設計的桌面網頁工作台。首版�
 
 1. **解鎖工作台。** 部署者首次設定擁有者；日後在各桌面裝置都用同一個主密語登入及解鎖。解鎖後才顯示四區首頁，可從「知識學習」進入課程總覽。
 2. **建立課程與 Cornell 筆記。** 依序寫提示題、闔書回想、核對並寫小結。勘誤保留原作答；筆記支援 LaTeX、清單和表格。儲存後可在本課程或全部課程搜尋已存的筆記文字。
-3. **產卡與複習。** 確認完成筆記，將 App 產生的提示詞送到自己選的 AI 服務，再貼回 JSON 或單一 JSON 程式碼區塊。核對候選卡片後可先編輯，逐張認收才會進卡庫。今日複習混合各門學習中課程的到期卡片，翻面後由擁有者評級。正式 v0.1.0 提供手動產卡和改寫；API 轉發的啟用條件見[交接文件](docs/releases/v0.1.0.md#採用的架構決策)。
+3. **產卡與複習。** 確認完成筆記後可用 AI 產卡或建議改寫。手動模式下，將 App 產生的提示詞送到自己選的 AI 服務，再貼回 JSON 或單一 JSON 程式碼區塊。核對候選卡片後可先編輯，逐張認收才會進卡庫。今日複習混合各門學習中課程的到期卡片，翻面後由擁有者評級。
 4. **管理課程。** 已畢業課程唯讀，仍可搜尋及匯出；恢復學習會沿用原排程。瀏覽器可將課程已存的筆記和已認收的卡片下載成一份明文 Markdown。刪除課程會一併移除該課的筆記、卡片及複習進度，App 不提供還原。
+
+現行正式站 v0.1.0 使用手動模式。v0.1.1 候選版完成下方的[部署設定](#部署到-cloudflare-workers)後，擁有者可在「AI 連線設定」填入自選的公開 HTTPS OpenAI-compatible API 基底網址和金鑰，就該網址及告知的資料範圍同意轉發，列出並選擇模型，再儲存設定。之後可用 API 模式產卡或請 AI 建議改寫，隨時也可切回手動模式。網址或告知範圍變更時須重新同意；撤回後 Worker 會拒絕新轉發。
 
 課名與學習內容在瀏覽器加密。跨裝置只同步已儲存的變更；底稿過期時，可在原裝置取回草稿並核對已儲存版本。資料保密範圍見[架構決策](docs/adr/0002-consented-ai-relay-and-course-metadata.md)。
 
@@ -46,8 +48,12 @@ Playwright 會啟動兩個本機入口並建立暫存 D1，紀錄在 `.artifacts
 
 ## 部署到 Cloudflare Workers
 
+以下為 v0.1.1 候選版的部署步驟。API 模式採用 Cloudflare 託管 Workers 的出站代理安全模型與 `global_fetch_strictly_public` 作為平台信任邊界；[公網出站驗收](docs/workers-free-v0.1.1-egress.md)記錄平台文件、隔離實測與驗證範圍。
+
 1. 以 `npx wrangler login` 登入，建立該部署的 D1 資料庫。複製 [`wrangler.toml`](wrangler.toml) 為 `.env.production.wrangler.toml`，把 `DB` 綁定的資料庫名稱與占位 ID 換成新資料庫的值。保留 `WORKSPACE_SYNC`、SQLite Durable Object migration，以及 `/api/*` 由 Worker 優先處理的資產設定。
-2. 設定 Worker 名稱與 HTTPS 路由。使用自訂網域時，在設定檔頂層配置 `workers_dev = false`、`preview_urls = false` 和 `routes = [{ pattern = "app.example.net", custom_domain = true }]`。維持 `AI_RELAY_ENABLED = "false"`，再建置、遷移與部署：
+2. 設定 Worker 名稱與 HTTPS 路由。使用自訂網域時，在設定檔頂層配置 `workers_dev = false`、`preview_urls = false` 和 `routes = [{ pattern = "app.example.net", custom_domain = true }]`。保留範本的相容性日期、旗標及停用 Workers Logs／Traces 的設定。
+
+   在 `[vars]` 保持 `AI_RELAY_ENABLED = "true"`，並填入 `AI_RELAY_APP_HOSTS`。以逗號分隔列出 **App 的所有主機名**，包含自訂網域、別名及任何仍啟用的 `workers.dev` 或預覽網址的主機名；不含協定、路徑、連接埠或萬用字元。這些主機會被排除為轉發目的地，請勿填入 AI 供應商主機名。留空時只提供手動模式，未列出的 App 入口也無法使用 API 模式。填完再建置、遷移與部署：
 
    ```sh
    npm run build:deploy
