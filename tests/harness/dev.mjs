@@ -14,7 +14,7 @@ const port = Number(process.env.UTOMIND_FIXTURE_PORT ?? '8787');
 const wranglerEnv = { ...process.env, WRANGLER_SEND_METRICS: 'false' };
 
 run('vite', ['build', '--config', 'tests/harness/vite.config.ts']);
-run('worker-build', ['--release', '--locked'], { cwd: 'tests/harness/worker' });
+run('node', ['scripts/build-worker.mjs', 'tests/harness/worker']);
 run('wrangler', ['d1', 'migrations', 'apply', 'DB', '--local', '--config', config, '--persist-to', state], { env: wranglerEnv });
 
 process.env.WRANGLER_SEND_METRICS = 'false';

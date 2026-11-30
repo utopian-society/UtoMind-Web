@@ -5,25 +5,31 @@ use fsrs::MemoryState;
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use worker::js_sys::{Array, JsString};
-use worker::wasm_bindgen::{JsCast, JsValue};
+use worker::wasm_bindgen::{self, JsCast, JsValue, prelude::wasm_bindgen};
 use worker::{D1Database, D1Result, Error, Result};
 
 pub(super) struct CardStore(D1Database);
 
-// D1 can assemble each validated ciphertext envelope with its public metadata.
-const CARD_JSON: &str = "json_object(
-    'id', cards.id, 'dueAt', cards.due_at, 'lastReviewedAt', cards.last_reviewed_at,
-    'scheduleVersion', cards.schedule_version, 'contentVersion', cards.content_version,
-    'courseId', cards.course_id, 'envelope', json(cards.envelope),
-    'courseStatus', courses.status, 'courseVersion', courses.version
-)";
+#[wasm_bindgen(module = "/js/review-sql.js")]
+extern "C" {
+    #[wasm_bindgen(thread_local_v2)]
+    static STORED_CARD_JSON: JsString;
+
+    #[wasm_bindgen(thread_local_v2)]
+    static DUE_REVIEW_KEYS: JsString;
+
+    #[wasm_bindgen(thread_local_v2)]
+    static REVIEW_GUARD: JsString;
+
+    #[wasm_bindgen(thread_local_v2)]
+    static LEGACY_REVIEW_UPDATE: JsString;
+}
+
 const REVIEW_BATCH_SIZE: u32 = 3;
 // Reserve 512 bytes for the response fields and for each card's metadata.
 const REVIEW_BATCH_BYTES: u32 = 384 * 1024;
 const REVIEW_ENVELOPE_BUDGET: u32 = REVIEW_BATCH_BYTES - 512 * (REVIEW_BATCH_SIZE + 1);
 const _: () = assert!(REVIEW_ENVELOPE_BUDGET as usize >= super::MAX_CARD_ACCEPT_BYTES);
-const REVIEW_GUARD: &str = "id = ?1 AND content_version = ?2 AND schedule_version = ?3 AND due_at <= ?4
-    AND EXISTS (SELECT 1 FROM courses WHERE id = cards.course_id AND status = 'active' AND version = ?5)";
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all(serialize = "camelCase"))]
@@ -97,8 +103,9 @@ impl CardStore {
 
     pub async fn list(&self, course_id: Option<&str>) -> Result<Vec<Box<RawValue>>> {
         // Keep one JSON value per row for the unbounded card library.
+        let card_json = STORED_CARD_JSON.with(|sql| String::from(sql));
         let stored_cards = format!(
-            "SELECT {CARD_JSON} AS card_json FROM cards JOIN courses ON courses.id = cards.course_id"
+            "SELECT {card_json} AS card_json FROM cards JOIN courses ON courses.id = cards.course_id"
         );
         let statement = if let Some(course_id) = course_id {
             self.0
@@ -118,15 +125,11 @@ impl CardStore {
         // If the open card still matches all review versions, only its metadata
         // is needed. Probe one extra key for hasMore, then measure the candidate
         // envelopes without decoding their contents. D1 assembles the JSON once.
+        let card_json = STORED_CARD_JSON.with(|sql| String::from(sql));
+        let due_review_keys = DUE_REVIEW_KEYS.with(|sql| String::from(sql));
         let rows = self.0
             .prepare(format!(
-                "WITH opened AS MATERIALIZED (
-                    SELECT id FROM cards WHERE {REVIEW_GUARD}
-                ), due AS MATERIALIZED (
-                    SELECT card_id, due_at FROM review_queue
-                    WHERE due_at <= ?4 AND card_id IS NOT (SELECT id FROM opened)
-                    ORDER BY due_at, card_id LIMIT (?6 + 1)
-                ), batch AS MATERIALIZED (
+                "{due_review_keys}, batch AS MATERIALIZED (
                     SELECT card_id, due_at FROM (
                         SELECT candidate.card_id, candidate.due_at, sum(octet_length(cards.envelope)) OVER (
                             ORDER BY candidate.due_at, candidate.card_id ROWS UNBOUNDED PRECEDING
@@ -137,7 +140,7 @@ impl CardStore {
                 )
                 SELECT json_object(
                     'cards', json((SELECT json_group_array(json(card_json)) FROM (
-                        SELECT {CARD_JSON} AS card_json
+                        SELECT {card_json} AS card_json
                         FROM batch
                         CROSS JOIN cards ON cards.id = batch.card_id
                         CROSS JOIN courses ON courses.id = cards.course_id
@@ -210,11 +213,12 @@ impl CardStore {
             (reviewed_at as f64).into(),
             (submission.course_version as f64).into(),
         ];
+        let review_guard = REVIEW_GUARD.with(|sql| String::from(sql));
         let current: Option<ReviewRow> = self
             .0
             .prepare(format!(
                 "SELECT last_reviewed_at, fsrs_stability, fsrs_difficulty, fsrs_stability_fast
-                  FROM cards WHERE {REVIEW_GUARD}",
+                  FROM cards WHERE {review_guard}",
             ))
             .bind(&guard)?
             .first(None)
@@ -234,12 +238,7 @@ impl CardStore {
             course_version,
         ] = guard;
         self.0
-            .prepare(format!(
-                "UPDATE cards SET due_at = ?6, last_reviewed_at = ?4, schedule_version = schedule_version + 1,
-                     fsrs_stability = ?7, fsrs_difficulty = ?8, fsrs_stability_fast = ?9
-                  WHERE {REVIEW_GUARD}
-                 RETURNING id, due_at, last_reviewed_at, schedule_version",
-            ))
+            .prepare(LEGACY_REVIEW_UPDATE.with(|sql| String::from(sql)))
             .bind(&[
                 card_id,
                 content_version,

@@ -2,6 +2,7 @@ import { readCardDocument, type CardDocument } from './card-content';
 import { decryptJson, encryptJson } from './content-crypto';
 import { isUuidV4 } from './cornell';
 import { CourseChangedError, readCourseMembership, type CourseMembership, type CourseReference } from './courses';
+import type { ReviewMemory, ReviewRating, ReviewResult } from './review-scheduler';
 import { requestWorkspace, type WorkspaceRequest } from './workspace-request';
 
 /** Timestamps are Unix milliseconds; a null lastReviewedAt denotes a new card. */
@@ -13,10 +14,12 @@ export type CardSchedule = Readonly<{
 }>;
 type CardMetadata = CardSchedule & CourseMembership & Readonly<{ contentVersion: number }>;
 export type SavedCard = CardMetadata & Readonly<{ document: CardDocument }>;
-export type ReviewRating = 'again' | 'hard' | 'good' | 'easy';
-type ReviewVersion = Pick<SavedCard, 'id' | 'contentVersion' | 'scheduleVersion' | 'courseVersion'>;
+type ReviewVersion = Pick<CardMetadata, 'id' | 'contentVersion' | 'scheduleVersion' | 'courseVersion'>;
+export type DueCard = CardMetadata & Readonly<{ memory: ReviewMemory | null }>;
+export type ReviewCard = DueCard & Pick<SavedCard, 'document'>;
+type ReviewSubmission = ReviewResult & Readonly<{ rating: ReviewRating; reviewedAt: number }>;
 type DueCards = Readonly<{
-  cards: SavedCard[];
+  cards: DueCard[];
   serverNow: number;
   nextDueAt: number | null;
   hasMore: boolean;
@@ -26,13 +29,14 @@ type DueCards = Readonly<{
 export interface CardRepository {
   list(courseId?: string): Promise<SavedCard[]>;
   listDue(current?: ReviewVersion): Promise<DueCards>;
+  openDue(card: DueCard): Promise<ReviewCard>;
   create(id: string, document: CardDocument, notebookGeneration: number, course: CourseReference): Promise<CardSchedule>;
   update(
     base: Pick<SavedCard, 'id' | 'contentVersion'> & CourseReference,
     document: CardDocument,
     options?: Readonly<{ resetScheduleVersion?: number; notebookGeneration?: number }>,
   ): Promise<CardMetadata>;
-  review(base: ReviewVersion, rating: ReviewRating): Promise<CardSchedule & { lastReviewedAt: number }>;
+  review(base: ReviewVersion, submission: ReviewSubmission): Promise<CardSchedule & { lastReviewedAt: number }>;
 }
 
 export class NotebookChangedError extends Error {}
@@ -63,22 +67,53 @@ function readCardMetadata(value: unknown): CardMetadata {
   return { ...readSchedule(value), ...readCourseMembership(value), contentVersion: value.contentVersion };
 }
 
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value);
+}
+
+function readReviewMemory(value: unknown): ReviewMemory | null {
+  if (value === null) return null;
+  if (typeof value !== 'object'
+    || !('stability' in value) || !isFiniteNumber(value.stability)
+    || !('difficulty' in value) || !isFiniteNumber(value.difficulty)
+    || !('stabilityFast' in value) || !isFiniteNumber(value.stabilityFast)) {
+    throw new Error('Invalid review memory');
+  }
+  return { stability: value.stability, difficulty: value.difficulty, stabilityFast: value.stabilityFast };
+}
+
+function readDueCard(value: unknown, serverNow: number): DueCard {
+  if (typeof value !== 'object' || value === null || !('memory' in value)) throw new Error('Invalid due card');
+  const card = readCardMetadata(value);
+  const memory = readReviewMemory(value.memory);
+  if (card.courseStatus !== 'active' || card.dueAt > serverNow
+    || (card.lastReviewedAt === null) !== (memory === null)) {
+    throw new Error('Invalid due card');
+  }
+  return { ...card, memory };
+}
+
+function reviewVersion({ id, contentVersion, scheduleVersion, courseVersion }: ReviewVersion): string {
+  return `${id}.${contentVersion}.${scheduleVersion}.${courseVersion}`;
+}
+
 export function createCardRepository(
   dataKey: CryptoKey,
   request: WorkspaceRequest = (path, init) => fetch(path, init),
 ): CardRepository {
+  async function readDocument(value: unknown, id: string): Promise<CardDocument> {
+    if (typeof value !== 'object' || value === null || !('envelope' in value)) throw new Error('Invalid saved card');
+    return readCardDocument(await decryptJson(dataKey, `card:${id}`, value.envelope));
+  }
+
   function readCards(result: unknown, courseId?: string): Promise<SavedCard[]> {
     if (typeof result !== 'object' || result === null || !('cards' in result) || !Array.isArray(result.cards)) {
       throw new Error('Invalid card list');
     }
     return Promise.all(Array.from(result.cards, async (entry: unknown) => {
-      if (typeof entry !== 'object' || entry === null || !('envelope' in entry)) {
-        throw new Error('Invalid saved card');
-      }
       const metadata = readCardMetadata(entry);
       if (courseId !== undefined && metadata.courseId !== courseId) throw new Error('Card outside course');
-      const decoded = await decryptJson(dataKey, `card:${metadata.id}`, entry.envelope);
-      return { ...metadata, document: readCardDocument(decoded) };
+      return { ...metadata, document: await readDocument(entry, metadata.id) };
     }));
   }
 
@@ -92,12 +127,12 @@ export function createCardRepository(
     },
 
     async listDue(current) {
-      const query = current === undefined ? ''
-        : `?current=${current.id}.${current.contentVersion}.${current.scheduleVersion}.${current.courseVersion}`;
-      const response = await requestWorkspace(request, `/api/cards/due${query}`);
+      const query = current === undefined ? '' : `?current=${reviewVersion(current)}`;
+      const response = await requestWorkspace(request, `/api/review/due${query}`);
       if (!response.ok) throw new Error('Could not read due cards');
       const result: unknown = await response.json();
       if (typeof result !== 'object' || result === null
+        || !('cards' in result) || !Array.isArray(result.cards)
         || !('serverNow' in result) || !isNonNegativeInteger(result.serverNow)
         || !('nextDueAt' in result) || (result.nextDueAt !== null
           && (!isNonNegativeInteger(result.nextDueAt) || result.nextDueAt <= result.serverNow))
@@ -106,7 +141,21 @@ export function createCardRepository(
         throw new Error('Invalid due card metadata');
       }
       const { serverNow, nextDueAt, hasMore, keepCurrent } = result;
-      return { cards: await readCards(result), serverNow, nextDueAt, hasMore, keepCurrent };
+      return { cards: Array.from(result.cards, (row: unknown) => readDueCard(row, serverNow)), serverNow, nextDueAt, hasMore, keepCurrent };
+    },
+
+    async openDue(base) {
+      const version = reviewVersion(base);
+      const response = await requestWorkspace(request, `/api/review/cards/${base.id}?current=${version}`);
+      if (response.status === 409) throw new ReviewUnavailableError();
+      if (!response.ok) throw new Error('Could not open due card');
+      const result: unknown = await response.json();
+      const card = readCardMetadata(result);
+      if (reviewVersion(card) !== version || card.courseId !== base.courseId || card.courseStatus !== 'active'
+        || card.dueAt !== base.dueAt || card.lastReviewedAt !== base.lastReviewedAt) {
+        throw new Error('Due card response does not match');
+      }
+      return { ...base, document: await readDocument(result, base.id) };
     },
 
     async create(id, document, notebookGeneration, { courseId, courseVersion }) {
@@ -156,18 +205,18 @@ export function createCardRepository(
       return metadata;
     },
 
-    async review({ id, contentVersion, scheduleVersion, courseVersion }, rating) {
+    async review({ id, contentVersion, scheduleVersion, courseVersion }, { rating, reviewedAt, dueAt, memory }) {
       if (!isUuidV4(id)) throw new Error('Invalid card ID');
-      const response = await requestWorkspace(request, `/api/cards/${id}/review`, {
+      const response = await requestWorkspace(request, `/api/review/cards/${id}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ contentVersion, scheduleVersion, courseVersion, rating }),
+        body: JSON.stringify({ contentVersion, scheduleVersion, courseVersion, rating, reviewedAt, dueAt, memory }),
       });
       if (response.status === 409) throw new ReviewUnavailableError();
       if (!response.ok) throw new Error('Could not save review rating');
       const { lastReviewedAt, ...schedule } = readSchedule(await response.json());
       if (schedule.id !== id || schedule.scheduleVersion !== scheduleVersion + 1
-        || lastReviewedAt === null || schedule.dueAt <= lastReviewedAt) {
+        || lastReviewedAt !== reviewedAt || schedule.dueAt !== dueAt) {
         throw new Error('Review response does not match');
       }
       return { ...schedule, lastReviewedAt };

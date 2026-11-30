@@ -280,16 +280,22 @@ test('正式 App 只初始化一位擁有者，獨立裝置登入、解鎖並同
     expect(lateDownloads).toEqual([]);
     expect(await freshContext.cookies()).toEqual([]);
     expect((await request.get(notePath, { headers: replay })).status()).toBe(401);
+    expect((await request.get('/api/review/due', { headers: replay })).status()).toBe(401);
     expect((await request.put(notePath, { headers: replay, data: saved.request().postDataJSON() })).status()).toBe(401);
     expect((await request.get(syncPath, { headers: { ...replay, Upgrade: 'websocket' } })).status()).toBe(401);
 
     const expiring = { Cookie: `${sessionName}=${ownerCookie.value}`, Origin: edgeOrigin };
     expect((await request.get(notePath, { headers: expiring })).status()).toBe(200);
+    expect((await request.get('/api/review/due', { headers: expiring })).status()).toBe(200);
+    expect((await request.post(`/api/review/cards/${randomUUID()}`, {
+      headers: { ...expiring, Origin: 'https://unrelated.example' }, data: {},
+    })).status()).toBe(403);
     // Keep the real cookie and exercise the Worker clock check independently of browser expiry.
     expireSession(ownerCookie.value, Date.now() + 5_000);
     const expiringSocket = await observeSocketClosure(await owner.context().newPage());
     expect(await expiringSocket.code).toBe(4001);
     expect((await request.get(notePath, { headers: expiring })).status()).toBe(401);
+    expect((await request.get('/api/review/due', { headers: expiring })).status()).toBe(401);
     expect((await request.put(notePath, { headers: expiring, data: saved.request().postDataJSON() })).status()).toBe(401);
     expect(await (await request.get(sessionPath, { headers: expiring })).json()).toEqual({ state: 'signedOut', parameters });
     await owner.goto('/');
