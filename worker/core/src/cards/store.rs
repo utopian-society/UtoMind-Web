@@ -1,5 +1,5 @@
 use super::review::schedule_review;
-use super::{Acceptance, CardEdit, ReviewSubmission};
+use super::{Acceptance, CardEdit, OpenReview, ReviewSubmission};
 use crate::courses::CourseMembership;
 use fsrs::MemoryState;
 use serde::{Deserialize, Serialize};
@@ -10,13 +10,17 @@ use worker::{D1Database, D1Result, Error, Result};
 pub(super) struct CardStore(D1Database);
 
 // D1 can assemble each validated ciphertext envelope with its public metadata.
-// Keep one JSON value per row so large cards don't share a single D1 value limit.
-const STORED_CARDS: &str = "SELECT json_object(
+const CARD_JSON: &str = "json_object(
     'id', cards.id, 'dueAt', cards.due_at, 'lastReviewedAt', cards.last_reviewed_at,
     'scheduleVersion', cards.schedule_version, 'contentVersion', cards.content_version,
     'courseId', cards.course_id, 'envelope', json(cards.envelope),
     'courseStatus', courses.status, 'courseVersion', courses.version
-) AS card_json FROM cards JOIN courses ON courses.id = cards.course_id";
+)";
+const REVIEW_BATCH_SIZE: u32 = 3;
+// Reserve 512 bytes for the response fields and for each card's metadata.
+const REVIEW_BATCH_BYTES: u32 = 384 * 1024;
+const REVIEW_ENVELOPE_BUDGET: u32 = REVIEW_BATCH_BYTES - 512 * (REVIEW_BATCH_SIZE + 1);
+const _: () = assert!(REVIEW_ENVELOPE_BUDGET as usize >= super::MAX_CARD_ACCEPT_BYTES);
 const REVIEW_GUARD: &str = "id = ?1 AND content_version = ?2 AND schedule_version = ?3 AND due_at <= ?4
     AND EXISTS (SELECT 1 FROM courses WHERE id = cards.course_id AND status = 'active' AND version = ?5)";
 
@@ -26,7 +30,7 @@ pub(super) struct CardSchedule {
     id: String,
     due_at: u64,
     last_reviewed_at: Option<u64>,
-    schedule_version: u64,
+    pub(super) schedule_version: u64,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -43,11 +47,6 @@ pub(super) struct CardMetadata {
 #[derive(Deserialize)]
 struct CardRow {
     card_json: String,
-}
-
-#[derive(Deserialize)]
-struct UpcomingCard {
-    due_at: u64,
 }
 
 #[derive(Deserialize)]
@@ -96,43 +95,71 @@ impl CardStore {
     }
 
     pub async fn list(&self, course_id: Option<&str>) -> Result<Vec<Box<RawValue>>> {
+        // Keep one JSON value per row for the unbounded card library.
+        let stored_cards = format!(
+            "SELECT {CARD_JSON} AS card_json FROM cards JOIN courses ON courses.id = cards.course_id"
+        );
         let statement = if let Some(course_id) = course_id {
             self.0
                 .prepare(format!(
-                    "{STORED_CARDS} WHERE course_id = ?1 ORDER BY cards.rowid DESC"
+                    "{stored_cards} WHERE course_id = ?1 ORDER BY cards.rowid DESC"
                 ))
                 .bind(&[course_id.into()])?
         } else {
             self.0
-                .prepare(format!("{STORED_CARDS} ORDER BY cards.rowid DESC"))
+                .prepare(format!("{stored_cards} ORDER BY cards.rowid DESC"))
         };
         let result = statement.all().await?;
         read_cards(&result)
     }
 
-    pub async fn due(&self, now: u64) -> Result<(Vec<Box<RawValue>>, Option<u64>)> {
-        let results = self
-            .0
-            .batch(vec![
-                self.0
-                    .prepare(format!(
-                        "{STORED_CARDS} WHERE due_at <= ?1 AND courses.status = 'active' ORDER BY due_at, cards.id",
-                    ))
-                    .bind(&[(now as f64).into()])?,
-                self.0
-                    .prepare("SELECT due_at FROM cards JOIN courses ON courses.id = cards.course_id
-                              WHERE due_at > ?1 AND courses.status = 'active' ORDER BY due_at LIMIT 1")
-                    .bind(&[(now as f64).into()])?,
-            ])
-            .await?;
-        let [due, upcoming] = results.as_slice() else {
-            return Err(Error::RustError("Could not read due cards".into()));
-        };
-        let next_due_at = upcoming
-            .results::<UpcomingCard>()?
-            .first()
-            .map(|row| row.due_at);
-        Ok((read_cards(due)?, next_due_at))
+    pub async fn due(&self, now: u64, opened: &OpenReview) -> Result<String> {
+        // If the open card still matches all review versions, only its metadata
+        // is needed. Probe one extra key for hasMore, then measure the candidate
+        // envelopes without decoding their contents. D1 assembles the JSON once.
+        self.0
+            .prepare(format!(
+                "WITH opened AS MATERIALIZED (
+                    SELECT id FROM cards WHERE {REVIEW_GUARD}
+                ), due AS MATERIALIZED (
+                    SELECT card_id, due_at FROM review_queue
+                    WHERE due_at <= ?4 AND card_id IS NOT (SELECT id FROM opened)
+                    ORDER BY due_at, card_id LIMIT (?6 + 1)
+                ), batch AS MATERIALIZED (
+                    SELECT card_id, due_at FROM (
+                        SELECT candidate.card_id, candidate.due_at, sum(octet_length(cards.envelope)) OVER (
+                            ORDER BY candidate.due_at, candidate.card_id ROWS UNBOUNDED PRECEDING
+                        ) AS envelope_bytes
+                        FROM (SELECT * FROM due ORDER BY due_at, card_id LIMIT ?6) AS candidate
+                        CROSS JOIN cards ON cards.id = candidate.card_id
+                    ) WHERE envelope_bytes <= ?7
+                )
+                SELECT json_object(
+                    'cards', json((SELECT json_group_array(json(card_json)) FROM (
+                        SELECT {CARD_JSON} AS card_json
+                        FROM batch
+                        CROSS JOIN cards ON cards.id = batch.card_id
+                        CROSS JOIN courses ON courses.id = cards.course_id
+                        ORDER BY batch.due_at, batch.card_id
+                    ))),
+                    'serverNow', ?4,
+                    'nextDueAt', (SELECT due_at FROM review_queue WHERE due_at > ?4 ORDER BY due_at LIMIT 1),
+                    'hasMore', json(CASE WHEN (SELECT count(*) FROM due) > (SELECT count(*) FROM batch) THEN 'true' ELSE 'false' END),
+                    'keepCurrent', json(CASE WHEN EXISTS (SELECT 1 FROM opened) THEN 'true' ELSE 'false' END)
+                ) AS batch_json"
+            ))
+            .bind(&[
+                opened.id.as_str().into(),
+                (opened.content_version as f64).into(),
+                (opened.schedule_version as f64).into(),
+                (now as f64).into(),
+                (opened.course_version as f64).into(),
+                REVIEW_BATCH_SIZE.into(),
+                REVIEW_ENVELOPE_BUDGET.into(),
+            ])?
+            .first(Some("batch_json"))
+            .await?
+            .ok_or_else(|| Error::RustError("Could not read due cards".into()))
     }
 
     pub async fn insert(

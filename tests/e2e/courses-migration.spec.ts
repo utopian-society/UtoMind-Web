@@ -63,6 +63,8 @@ test('升級舊 D1 後遷移可重試，兩台裝置共用一門未分類課程�
 
     const readCourses = async () => (await fetch(new URL('/api/courses', url), { headers: ownerHeaders })).json();
     expect(await readCourses()).toEqual({ courses: [], hasLegacyContent: true });
+    const readDue = async () => (await fetch(new URL('/api/cards/due', url), { headers: ownerAt(dueAt) })).json();
+    expect(await readDue()).toMatchObject({ cards: [], hasMore: false });
     await page.getByRole('button', { name: /知識學習/ }).click();
     await expect(page.getByRole('alert')).toContainText('無法讀取課程');
     expect(await readCourses()).toEqual({ courses: [], hasLegacyContent: true });
@@ -99,8 +101,7 @@ test('升級舊 D1 後遷移可重試，兩台裝置共用一門未分類課程�
     expect(await decryptJson(keys.dataKey, `course:${courseId}`, envelope)).toBe('未分類');
     const savedNote = await fetch(new URL(`/api/notes/${noteId}`, url), { headers: ownerHeaders });
     expect(await savedNote.json()).toEqual({ id: noteId, version: 7, courseId, courseVersion: 1, courseStatus: 'active', envelope: originalNote });
-    const due = await fetch(new URL('/api/cards/due', url), { headers: ownerAt(dueAt) });
-    expect(await due.json()).toEqual({ serverNow: dueAt, nextDueAt: null, cards: [
+    expect(await readDue()).toEqual({ serverNow: dueAt, nextDueAt: null, hasMore: false, keepCurrent: false, cards: [
       { id: cardId, courseId, courseVersion: 1, courseStatus: 'active', envelope: originalCard, contentVersion: 2, scheduleVersion: 3, dueAt, lastReviewedAt },
     ] });
 

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import ContentField from './ContentField.svelte';
-  import { ReviewUnavailableError, type CardRepository, type ReviewRating, type SavedCard } from './lib/cards';
+  import { ReviewUnavailableError, type CardRepository, type CardSchedule, type ReviewRating, type SavedCard } from './lib/cards';
   import { getWorkspaceChanges } from './lib/workspace-sync';
 
   let { cards, backLabel, realtimeSync, onclose }: {
@@ -19,17 +19,20 @@
   ];
   const MAX_TIMER_DELAY = 2_147_483_647;
 
+  type ReviewNotice = Pick<CardSchedule, 'id' | 'scheduleVersion'>;
   let current = $state.raw<SavedCard | null>(null);
-  let dueCount = $state(0);
+  let batch = $state.raw<{ remaining: SavedCard[]; hasMore: boolean } | null>(null);
   let nextRefresh = $state<number | null>(null);
   let loading = $state(false);
-  let saving = $state(false);
+  let submitting = $state.raw<(ReviewNotice & { notified: boolean }) | null>(null);
+  const saving = $derived(submitting !== null);
   let loadFailed = $state(false);
   let ratingError = $state('');
   let trial = $state('');
   let flipped = $state(false);
   let closed = false;
   let refreshPending = false;
+  let lastReview: ReviewNotice | null = null;
 
   function showCard(card: SavedCard | null) {
     current = card;
@@ -47,18 +50,15 @@
     loading = true;
     loadFailed = false;
     try {
-      const queue = await cards.listDue();
-      if (refreshPending) return;
-      const opened = current;
-      const latest = queue.cards.find((card) => card.id === opened?.id);
-      if (!opened || !latest || latest.courseVersion !== opened.courseVersion
-        || latest.contentVersion !== opened.contentVersion || latest.scheduleVersion !== opened.scheduleVersion) {
-        showCard(latest ?? queue.cards[0] ?? null);
-      }
-      dueCount = queue.cards.length;
+      const queue = await cards.listDue(current ?? undefined);
+      if (closed || refreshPending) return;
+      if (!queue.keepCurrent) showCard(queue.cards.shift() ?? null);
+      batch = { remaining: queue.cards, hasMore: queue.hasMore };
       // Anchor to the Worker's clock so a device's wall clock cannot show a card early.
       nextRefresh = queue.nextDueAt === null ? null : performance.now() + (queue.nextDueAt - queue.serverNow);
     } catch {
+      if (closed || refreshPending) return;
+      batch = null;
       loadFailed = true;
     } finally {
       loading = false;
@@ -68,23 +68,38 @@
 
   async function rate(rating: ReviewRating) {
     if (!current || !flipped || saving || loading) return;
-    saving = true;
     ratingError = '';
-    let advance = true;
+    const attempt = { id: current.id, scheduleVersion: current.scheduleVersion + 1, notified: false };
+    submitting = attempt;
     try {
-      await cards.review(current, rating);
+      const schedule = await cards.review(current, rating);
+      if (closed) return;
+      lastReview = schedule;
+      const due = performance.now() + (schedule.dueAt - schedule.lastReviewedAt);
+      nextRefresh = Math.min(nextRefresh ?? due, due);
+
+      // A successful review leaves the due queue until its new due time. Read
+      // from the live head again only once the local batch has been consumed.
+      const queued = refreshPending ? null : batch;
+      const [next, ...remaining] = queued?.remaining ?? [];
+      showCard(next ?? null);
+      if (queued) batch = { remaining, hasMore: queued.hasMore };
+      refreshPending = !queued || (!next && queued.hasMore);
     } catch (error) {
+      if (closed) return;
       if (error instanceof ReviewUnavailableError) {
         ratingError = '這次複習已不可提交，請依最新卡面及複習進度繼續。';
+        showCard(null);
+        refreshPending = true;
       } else {
         ratingError = '無法儲存複習評級，請重試。';
-        advance = false;
+        // The response could have been lost after the Worker committed.
+        if (attempt.notified) refreshPending = true;
       }
     } finally {
-      saving = false;
+      submitting = null;
+      if (refreshPending) void refresh();
     }
-    if (advance) showCard(null);
-    if (advance || refreshPending) void refresh();
   }
 
   const subscribe = getWorkspaceChanges();
@@ -92,6 +107,14 @@
     void refresh();
     const unsubscribe = subscribe((change) => {
       if (change.kind === 'course' && change.deleted && current?.courseId === change.id) showCard(null);
+      if (change.kind === 'cards' && change.reviewed) {
+        const { id, scheduleVersion } = change.reviewed;
+        if (lastReview?.id === id && lastReview.scheduleVersion === scheduleVersion) return;
+        if (submitting?.id === id && submitting.scheduleVersion === scheduleVersion) {
+          submitting.notified = true;
+          return;
+        }
+      }
       if (change.kind === 'reconcile' || change.kind === 'cards' || change.kind === 'course') void refresh();
     });
     return () => {
@@ -108,6 +131,7 @@
   });
 </script>
 
+<svelte:window ononline={() => { if (!realtimeSync) void refresh(); }} />
 <svelte:document onvisibilitychange={() => { if (!realtimeSync && document.visibilityState === 'visible') void refresh(); }} />
 
 <button type="button" class="back-link" onclick={onclose}>← {backLabel}</button>
@@ -123,7 +147,16 @@
 {#if ratingError}<p role="alert">{ratingError}</p>{/if}
 
 {#if current}
-  <p role="status">待複習 {dueCount} 張卡片{current.lastReviewedAt === null ? ' · 目前是新卡' : ''}</p>
+  <p role="status">
+    {#if !batch}
+      目前有到期卡片。
+    {:else if batch.remaining.length > 0 || batch.hasMore}
+      還有其他到期卡片。
+    {:else}
+      這是目前最後一張到期卡片。
+    {/if}
+    {current.lastReviewedAt === null ? ' 目前是新卡。' : ''}
+  </p>
   <article aria-label="待複習卡片">
     <ContentField label="正面" content={current.document.front} />
     {#if flipped}

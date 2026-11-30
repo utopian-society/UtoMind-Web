@@ -7,7 +7,7 @@ use crate::courses::{
 use crate::http::{
     ApiResult, Envelope, MAX_SAFE_JS_INTEGER, MAX_VERSION_DIGITS, Problem, is_uuid_v4, read_json,
 };
-use crate::{VerifiedOwner, WorkspaceChange};
+use crate::{ReviewedCard, VerifiedOwner, WorkspaceChange};
 use review::Rating;
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
@@ -66,12 +66,47 @@ struct CardList {
     cards: Vec<Box<RawValue>>,
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct DueCards {
-    cards: Vec<Box<RawValue>>,
-    server_now: u64,
-    next_due_at: Option<u64>,
+#[derive(Default)]
+struct OpenReview {
+    id: String,
+    content_version: u64,
+    schedule_version: u64,
+    course_version: u64,
+}
+
+impl OpenReview {
+    fn from_query(request: &Request) -> ApiResult<Self> {
+        let url = request.url()?;
+        let mut values = url.query_pairs().filter(|(name, _)| name == "current");
+        let Some((_, value)) = values.next() else {
+            return Ok(Self::default());
+        };
+        let invalid = Problem::InvalidReview;
+        if values.next().is_some() {
+            return Err(invalid);
+        }
+        let mut fields = value.splitn(4, '.');
+        let id = fields.next().filter(|id| is_uuid_v4(id)).ok_or(invalid)?;
+        let mut version = || {
+            fields
+                .next()
+                .and_then(|value| value.parse().ok())
+                .ok_or(invalid)
+        };
+        let opened = Self {
+            id: id.into(),
+            content_version: version()?,
+            schedule_version: version()?,
+            course_version: version()?,
+        };
+        if !(1..=MAX_SAFE_JS_INTEGER).contains(&opened.content_version)
+            || opened.schedule_version > MAX_SAFE_JS_INTEGER
+            || !is_course_version(opened.course_version)
+        {
+            return Err(invalid);
+        }
+        Ok(opened)
+    }
 }
 
 pub(crate) fn matches(path: &str) -> bool {
@@ -100,13 +135,11 @@ pub(crate) async fn route(
         if request.method() != Method::Get {
             return Err(Problem::MethodNotAllowed("GET"));
         }
-        let now = now();
-        let (cards, next_due_at) = CardStore::new(env.d1("DB")?).due(now).await?;
-        return Ok(Response::from_json(&DueCards {
-            cards,
-            server_now: now,
-            next_due_at,
-        })?);
+        let opened = OpenReview::from_query(&request)?;
+        let batch = CardStore::new(env.d1("DB")?).due(now(), &opened).await?;
+        return Ok(Response::builder()
+            .with_header("Content-Type", "application/json")?
+            .fixed(batch.into_bytes()));
     }
 
     let suffix = path.strip_prefix(CARD_PREFIX).ok_or(Problem::NotFound)?;
@@ -126,7 +159,12 @@ pub(crate) async fn route(
             .review(id, submission, now())
             .await?
             .ok_or(Problem::ReviewUnavailable)?;
-        on_commit(WorkspaceChange::Cards);
+        on_commit(WorkspaceChange::Cards {
+            reviewed: Some(ReviewedCard {
+                id: id.into(),
+                schedule_version: schedule.schedule_version,
+            }),
+        });
         return Ok(Response::from_json(&schedule)?);
     }
 
@@ -154,7 +192,7 @@ pub(crate) async fn route(
         }
         let store = CardStore::new(env.d1("DB")?);
         if let Some(card) = store.update(id, &edit, now()).await? {
-            on_commit(WorkspaceChange::Cards);
+            on_commit(WorkspaceChange::Cards { reviewed: None });
             return Ok(Response::from_json(&card)?);
         }
         if let Some(generation) = edit.notebook_generation
@@ -185,7 +223,7 @@ pub(crate) async fn route(
     }
     let store = CardStore::new(env.d1("DB")?);
     if let Some(card) = store.insert(id, &acceptance, now()).await? {
-        on_commit(WorkspaceChange::Cards);
+        on_commit(WorkspaceChange::Cards { reviewed: None });
         return Ok(Response::from_json(&card)?.with_status(201));
     }
     if store.exists(id).await? {
