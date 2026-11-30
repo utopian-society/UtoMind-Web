@@ -91,7 +91,7 @@ test('勘誤只替換單一段落、清單項目或儲存格中選取的字詞�
   await paragraph.fill(original);
 
   const toolbar = page.getByRole('group', { name: '內容工具列' });
-  await paragraph.focus();
+  await paragraph.press('End');
   await toolbar.getByRole('button', { name: '插入清單' }).click();
   const list = page.getByRole('list', { name: '回想作答 · 清單 2' });
   const listItem = list.getByRole('textbox', { name: '清單項目 1' });
@@ -99,7 +99,7 @@ test('勘誤只替換單一段落、清單項目或儲存格中選取的字詞�
   await page.getByRole('button', { name: '新增清單項目' }).click();
   await list.getByRole('textbox', { name: '清單項目 2' }).fill('第二項：紫色');
 
-  await listItem.focus();
+  await toolbar.getByRole('button', { name: '新增段落' }).click();
   await toolbar.getByRole('button', { name: '插入表格' }).click();
   const table = page.getByRole('table', { name: '回想作答 · 表格 3' });
   const targetCell = table.getByRole('textbox', { name: '第 1 列第 1 欄' });

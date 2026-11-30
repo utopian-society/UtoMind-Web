@@ -61,6 +61,7 @@
   const fieldLabels = { cue: '提示題', recall: '回想作答', summary: '全篇小結' };
   const fieldHints = { cue: '在這裡寫一個提示題…', recall: '在這裡寫下你的回想作答…', summary: '整理這篇筆記的重點…' };
   let focusedField = $state<ContentTarget>();
+  let insertionError = $state('');
   const target = $derived.by((): ContentTarget | null => {
     const focused = focusedField;
     if (document.step === 'review') return null;
@@ -222,6 +223,7 @@
 
   async function moveToStep(step: CornellStep) {
     focusedField = undefined;
+    insertionError = '';
     edit({ ...document, step });
     await tick();
     stepHeading?.focus();
@@ -268,7 +270,7 @@
     stepHeading?.focus();
   }
 
-  function insertBlock(insertion: ContentInsertion) {
+  async function insertBlock(insertion: ContentInsertion) {
     const address = target;
     if (!address) return;
     const content = address.field === 'summary'
@@ -278,7 +280,8 @@
       : `[data-note-row-id="${address.rowId}"] [data-note-field="${address.field}"]`;
     const field = editor?.querySelector<HTMLElement>(selector);
     if (content && field) {
-      void insertContentAtCursor(field, content, address, insertion, (next, split) => editField(address, next, split));
+      const message = await insertContentAtCursor(field, content, address, insertion, (next, split) => editField(address, next, split));
+      insertionError = message ?? '';
     }
   }
 
@@ -456,7 +459,10 @@
       inlineFormulas
       placeholder={editable ? fieldHints[address.field] : undefined}
       onedit={editable ? (next) => editField(address, next) : undefined}
-      onactivate={editable ? (blockId, input) => focusedField = { ...address, blockId, input } : undefined}
+      onactivate={editable ? (blockId, input) => {
+        focusedField = { ...address, blockId, input };
+        insertionError = '';
+      } : undefined}
     />
   </div>
 {/snippet}
@@ -498,7 +504,7 @@
       {/each}
     </ol>
     <h2 class="step-heading" tabindex="-1" bind:this={stepHeading}>{guidance[document.step].label}</h2>
-    {#if target}<ContentToolbar target={targetLabel} oninsert={insertBlock} />{/if}
+    {#if target}<ContentToolbar target={targetLabel} error={insertionError} oninsert={insertBlock} />{/if}
   {/if}
 
   {#if !readOnly && document.step === 'questions'}

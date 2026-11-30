@@ -16,10 +16,17 @@ export type ContentBlockType = ContentBlock['type'];
 export type StructuredContent = readonly ContentBlock[];
 
 type ContentPart = Readonly<{ id: string; type: 'text' | 'formula'; source: string }>;
+export type ContentCursor = Readonly<{ id: string; offset: number }>;
 export type ContentSelection = Readonly<{ id: string; type: 'formula'; source: string }>
   | Readonly<{ id: string; type: 'text'; source: string; start: number; end: number }>;
 export type ContentTextSplit = Readonly<{
   id: string; source: string; offset: number; before: ContentTextRun; after: ContentTextRun;
+}>;
+type ContentBodySplit = Readonly<{
+  before: ContentBody | null;
+  after: ContentBody | null;
+  /** Remapping is needed only when the original body becomes two fragments. */
+  split?: ContentTextSplit;
 }>;
 
 // Textarea selection offsets count UTF-16 code units after line-ending normalization.
@@ -117,6 +124,36 @@ export function splitContentText(run: ContentTextRun, position: number, beforeId
     before: { id: beforeId, type: 'text', text: run.text.slice(0, index) },
     after: newContentTextRun(run.text.slice(index)),
   };
+}
+
+/** Cut at an editable text position. An empty side is omitted; a whole body keeps its IDs. */
+export function splitContentBody(body: ContentBody, cursor: ContentCursor): ContentBodySplit | null {
+  const inlines = contentInlines(body);
+  const index = inlines.findIndex((part) => part.id === cursor.id);
+  const run = inlines[index];
+  if (run?.type !== 'text') return null;
+
+  let split = splitContentText(run, cursor.offset);
+  if (split.offset === 0 && split.source !== '') {
+    // The full run survives on the right; reserve its original ID for that text.
+    const { before, after } = split;
+    split = { ...split, before: { ...before, id: after.id }, after: { ...after, id: before.id } };
+  }
+  const before = [...inlines.slice(0, index), split.before];
+  const after = [split.after, ...inlines.slice(index + 1)];
+  const hasContent = (part: ContentInline) => part.type === 'formula' || part.text !== '';
+  const hasBefore = before.some(hasContent);
+  const hasAfter = after.some(hasContent);
+  if (!hasBefore || !hasAfter) return { before: hasBefore ? body : null, after: hasAfter ? body : null };
+
+  if ('text' in body) {
+    return {
+      before: { id: split.before.id, text: split.before.text },
+      after: { id: split.after.id, text: split.after.text },
+      split,
+    };
+  }
+  return { before: { id: body.id, inlines: before }, after: { id: crypto.randomUUID(), inlines: after }, split };
 }
 
 export function newContentBlock(type: ContentBlockType): ContentBlock {

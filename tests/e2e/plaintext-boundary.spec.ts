@@ -54,6 +54,8 @@ test('公式、清單與表格可加密儲存、重開並再編輯，明文留�
   await expect(fraction).toHaveText('2134');
   const formulaId = await formula.getAttribute('data-content-latex-id');
   expect(formulaId).toBeTruthy();
+  await page.getByRole('button', { name: '完成公式編輯' }).click();
+  await page.getByRole('textbox', { name: '回想作答 · 文字段 2' }).focus();
   await toolbar.getByRole('button', { name: '插入清單' }).click();
   const list = page.getByRole('list', { name: '回想作答 · 清單 2' });
   const firstEntry = list.getByRole('textbox', { name: '清單項目 1' });
@@ -62,6 +64,7 @@ test('公式、清單與表格可加密儲存、重開並再編輯，明文留�
   await firstEntry.fill(listItem);
   await page.getByRole('button', { name: '新增清單項目' }).click();
   await secondEntry.fill(secondItem);
+  await toolbar.getByRole('button', { name: '新增段落' }).click();
   await toolbar.getByRole('button', { name: '插入表格' }).click();
   const table = page.getByRole('table', { name: '回想作答 · 表格 3' });
   const topCell = table.getByRole('textbox', { name: '第 1 列第 1 欄' });
