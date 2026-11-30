@@ -73,7 +73,7 @@ test('第 2 版筆記保留結構與 ID，在新版讀取時仍須確認完成',
 
   const saved = await notes.load(id);
   expect(saved.document).toEqual({
-    schemaVersion: 4, title: '', name: '', step: 'questions', confirmation: null,
+    schemaVersion: 5, title: '', name: '', step: 'questions', confirmation: null,
     rows: [{ ...legacyRow, corrections: [] }], summary: legacy.summary,
   });
   expect(await getQuestionSource(saved)).toBeNull();
@@ -165,7 +165,7 @@ test('舊筆記可搜尋、保留筆記列與回想作答，續編後可搜尋�
   const saved = await (await request.get(path, { headers: ownerHeaders })).json();
   expect(saved.version).toBeGreaterThan(1);
   expect(await decryptJson(key, scope, saved.envelope)).toMatchObject({
-    schemaVersion: 4,
+    schemaVersion: 5,
     rows: [{
       id: rowId,
       cue: [{ type: 'paragraph', text: cue }],
