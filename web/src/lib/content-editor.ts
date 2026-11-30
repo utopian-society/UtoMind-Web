@@ -2,13 +2,12 @@ import { tick } from 'svelte';
 import { insertLatexChoice, type LatexChoice } from './latex';
 import {
   contentBodies, contentInlines, findContentFormula, newContentBlock, newContentTextRun, replaceContentBody, replaceContentFormula,
-  splitContentText, textareaText, type ContentBlock, type ContentBlockType, type ContentFormula, type ContentTextSplit,
-  type StructuredContent,
+  splitContentBody, splitContentText, textareaText, type ContentBlock, type ContentBlockType, type ContentCursor, type ContentFormula,
+  type ContentTextSplit, type StructuredContent,
 } from './structured-content';
 
 export type ContentInsertion = ContentBlockType | LatexChoice;
 export type ContentActivation = { blockId?: string; input?: HTMLTextAreaElement };
-export type ContentCursor = Readonly<{ id: string; offset: number }>;
 
 export function contentCursor(editor: HTMLElement, input: HTMLTextAreaElement | undefined): ContentCursor | undefined {
   const id = input?.dataset.contentTextId;
@@ -76,9 +75,29 @@ export async function insertContentAtCursor(
   { blockId, input }: ContentActivation,
   insertion: ContentInsertion,
   onedit: (next: StructuredContent, split?: ContentTextSplit) => void,
-) {
-  if (typeof insertion === 'string' && insertion !== 'formula') {
+): Promise<string | void> {
+  if (insertion === 'paragraph') {
     return insertContentBlock(editor, content, blockId, insertion, onedit);
+  }
+  const cursor = contentCursor(editor, input);
+  if (insertion === 'list' || insertion === 'table') {
+    const index = content.findIndex((block) => block.id === blockId);
+    const active = content[index];
+    if (active?.type === insertion) {
+      const label = insertion === 'list' ? '清單' : '表格';
+      return `同一路徑不能重複插入${label}。`;
+    }
+    const halves = active?.type === 'paragraph' && cursor ? splitContentBody(active, cursor) : null;
+    if (!halves) return '請將游標放在要插入的段落文字中。';
+
+    const block = newContentBlock(insertion);
+    const replacement: ContentBlock[] = [block];
+    if (halves.before) replacement.unshift({ ...halves.before, type: 'paragraph' });
+    if (halves.after) replacement.push({ ...halves.after, type: 'paragraph' });
+    onedit([...content.slice(0, index), ...replacement, ...content.slice(index + 1)], halves.split);
+    await tick();
+    blockInput(editor, block.id)?.focus();
+    return;
   }
 
   const activeId = input && editor.contains(input) ? input.dataset.contentLatexId : undefined;
@@ -89,7 +108,7 @@ export async function insertContentAtCursor(
     : { id: crypto.randomUUID(), type: 'formula', latex: selection.latex, display: 'inline' };
   if (target) onedit(replaceContentFormula(content, target, formula));
   else {
-    const next = insertFormula(content, blockId, contentCursor(editor, input), formula);
+    const next = insertFormula(content, blockId, cursor, formula);
     onedit(next.content, next.split);
   }
   await tick();

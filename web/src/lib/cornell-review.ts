@@ -88,9 +88,17 @@ export function unresolvedCorrections(row: CornellRow): ReadonlySet<string> {
 }
 
 export function relocateSplitCorrections(row: CornellRow, split: ContentTextSplit): CornellRow['corrections'] {
+  const retained = [split.before, split.after].find((part) => part.id === split.id);
+  const retainedSource = retained && textareaText(retained.text);
   return row.corrections.map((correction) => {
     const { selection } = correction;
-    if (selection?.type !== 'text' || selection.id !== split.id || selection.source !== split.source) return correction;
+    if (selection?.type !== 'text' || selection.id !== split.id) return correction;
+    if (selection.source !== split.source) {
+      // An old selection may match the shortened text by coincidence. Keep its excerpt with an absent target for reselection.
+      return selection.source === retainedSource
+        ? { ...correction, selection: { ...selection, id: crypto.randomUUID() } }
+        : correction;
+    }
     const before = selection.end <= split.offset;
     if (!before && selection.start < split.offset) return correction;
 
