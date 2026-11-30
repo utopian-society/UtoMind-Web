@@ -23,3 +23,14 @@
 - 首版對 DNS 指向文件位址的樣本，記錄 IPv4（`A`）上游 [`522`](https://developers.cloudflare.com/support/troubleshooting/http-status-codes/cloudflare-5xx-errors/error-522/) 逾時、IPv6（`AAAA`）上游 [`403`](https://developers.cloudflare.com/support/troubleshooting/http-status-codes/4xx-client-error/error-403/) 原因未獲歸因，App 均回 `502`。樣本沒有實際選用的目的 IP、連線前拒絕原因或 DNS 解析變動的紀錄；一次 DNS 預查也無法證明後續連線採用同一結果。
 
 解除阻擋須有適用於同一路徑及設定的 Cloudflare 官方說明或平台證據，證明實際連線前會拒絕非公網 IPv4／IPv6，且 DNS 解析結果改變時仍會執行這項檢查。
+
+## Cloudflare 支援機制的限制
+
+單一 Workers Free 部署須讓擁有者自填公開 HTTPS 的 OpenAI-compatible 供應商網址，無須部署者預先登錄供應商。轉發須保留原網域的 SNI 與 TLS 憑證主機名驗證，並在實際連線前拒絕非公網 IPv4／IPv6，包括 DNS 解析結果變動時。現有證據未顯示下列機制能同時滿足這些條件：
+
+- **全域 `fetch()` 與 Node HTTP。** [Workers 不支援直接對 IP 發出 HTTP 子請求](https://developers.cloudflare.com/workers/platform/known-issues/#fetch-to-ip-addresses)；[`resolveOverride`](https://developers.cloudflare.com/workers/runtime-apis/request/#the-cf-property-requestinitcfproperties)只能在兩個主機名均位於自己的 zone 時改用另一個名稱解析，無法鎖定實際目的 IP。[Node HTTP](https://developers.cloudflare.com/workers/runtime-apis/nodejs/http/#request)沿用全域 `fetch()`，不支援 `lookup` 或 `createConnection`。
+- **TCP sockets。** [出站 TCP sockets 封鎖 Cloudflare IP](https://developers.cloudflare.com/workers/runtime-apis/tcp-sockets/#considerations)，無法涵蓋使用 Cloudflare [代理 DNS 記錄](https://developers.cloudflare.com/dns/proxy-status/#proxied-records)的公開供應商。
+- **代管轉發。** [VPC Service](https://developers.cloudflare.com/workers-vpc/configuration/vpc-services/) 和 [AI Gateway 自訂供應商](https://developers.cloudflare.com/ai-gateway/configuration/custom-providers/#create-a-custom-provider)須預先註冊目的地；[Dynamic Workers](https://developers.cloudflare.com/dynamic-workers/usage/egress-control/#intercept-outbound-requests) 和 [Outbound Workers](https://developers.cloudflare.com/cloudflare-for-platforms/workers-for-platforms/configuration/outbound-workers/) 可攔截請求，仍未提供可鎖定實際目的 IP 的 HTTP 路徑。
+- **Workers VPC Network + Gateway。** [此路徑支援公網出站](https://developers.cloudflare.com/workers-vpc/configuration/vpc-networks/#egress-to-the-public-internet)，但一般 Gateway Network／HTTP 封鎖在[初次 TCP SYN 送出之後](https://developers.cloudflare.com/cloudflare-one/traffic-controls/order-of-enforcement/#filter-tcp-syn-packets-with-cloudflare-network-firewall)才生效；封包層阻擋僅限 [Enterprise](https://developers.cloudflare.com/cloudflare-network-firewall/)，[Gateway Forward](https://developers.cloudflare.com/cloudflare-one/traffic-controls/integrate-workers/forward-traffic/#known-limitations) 會丟棄符合轉發政策的 Workers VPC 流量。DNS 的 [`Resolved IP`](https://developers.cloudflare.com/cloudflare-one/traffic-controls/dns-policies/#resolved-ip)比對解析回覆，文件未保證允許的位址就是每次實際連線所用的位址。
+
+**API 模式是 v0.1.1 的必要發版條件。** 工單 02 仍受阻，現階段 v0.1.1 不具發版資格；手動模式不能替代這項發版條件。
