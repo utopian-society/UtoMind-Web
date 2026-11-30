@@ -1,6 +1,6 @@
 # v0.1.1：Workers Free 公網出站驗收
 
-**2026-11-30｜工單 01 依現行門檻通過。** 隔離 Workers Free 重驗了公開 HTTPS 轉發、撤回、拒絕轉址和明文邊界；工單 02 可接續。現行正式 v0.1.0 部署的 `AI_RELAY_ENABLED="false"` 尚未變更。
+**2026-11-30｜隔離 Workers Free 依現行門檻通過。** 已重驗公開 HTTPS 轉發、撤回、拒絕轉址和明文邊界，API 模式設定已合入 v0.1.1 候選分支。現行正式 v0.1.0 部署維持 `AI_RELAY_ENABLED="false"`。
 
 ## 現行驗收門檻
 
@@ -25,7 +25,11 @@ IPv4／IPv6 在 DNS 解析結果變動時的實際連線前判定仍未獨立驗
 | 轉址、失敗與快取 | 供應商 `307`、`422` 及 `200` 非 JSON 各一筆，App 均回 `502`、固定錯誤碼及上游狀態；轉址目的路徑無命中，App 不回上游正文、`Location`、`Set-Cookie` 或合成上游標頭。16 筆受檢 App 回應均有 `Cache-Control: no-store`；供應商收到的六筆轉發均有 `no-store` 或 `no-cache`，未收到 App Cookie、`X-UtoMind-AI-Grant` 或測試用 App 私有標頭。 |
 | 明文與脫敏 | 比對八張 D1 表、33 筆 App [即時 Tail](https://developers.cloudflare.com/workers/observability/logs/real-time-logs/) 事件及三筆瀏覽器轉發診斷，未找到測試金鑰、服務網址、模型、提示詞、AI 回覆或上游錯誤標記。供應商 Tail 同版本、同批次合計七筆（六筆轉發、一筆直接 CORS 核對），正常與異常路徑均有紀錄。未直接檢視平台內部快取或持久觀測後端。 |
 
-App 回應 Ray ID：列模型 `a626d28709d809d4-HKG`、chat `a626d29f7a8f09d4-HKG`、撤回後 `HEAD` `a626d2b2cbed1093-HKG`、轉址拒絕 `a626d2bf4a3509d4-HKG`。脫敏樣本及可供後續隔離驗收沿用的腳本在 `/tmp/opencode/utomind-v011-api-acceptance/`。
+App 回應 Ray ID：列模型 `a626d28709d809d4-HKG`、chat `a626d29f7a8f09d4-HKG`、撤回後 `HEAD` `a626d2b2cbed1093-HKG`、轉址拒絕 `a626d2bf4a3509d4-HKG`。脫敏樣本及可供後續隔離驗收沿用的腳本已保存至本機工作區 `.artifacts/v011-resume/api/`。
+
+## 新版卡面的隔離驗收
+
+以 `1fccb41` 建置的候選在隔離 Workers Free 經同 zone 公開 HTTPS 合成供應商，兩輪完成新版產卡、認收及改寫。兩輪撤回後，持舊授權的 `HEAD` 與 `POST` 均回 `403`。成功的 `completions` 以 HTTP 狀態、Ray ID 及供應商 Tail 核對；App Tail 未取得這些成功樣本。脫敏紀錄存於本機 `.artifacts/v011-resume/api/structured-replies-evidence.json`。
 
 ## 歷史調查：改採平台文件承諾前
 
