@@ -1,7 +1,8 @@
-import { createCipheriv, randomBytes } from 'node:crypto';
+import { createCipheriv, randomBytes, randomUUID } from 'node:crypto';
 import { expect, test } from '@playwright/test';
+import { encryptJson, importContentKeys } from '../../../web/src/lib/content-crypto';
 import { fixtureD1 } from '../../harness/d1';
-import { enterTestCourse } from '../course-support';
+import { createOpaqueCourse, enterTestCourse } from '../course-support';
 import {
   acceptCards, cardReply, completeNewVersion, decryptFixtureCard, deleteOpenNote, evaluateReply,
   fixtureKey, fixtureTime, openSavedNote, ownerAt, promptRequestId, promptRowAlias, secondDevice, startCardGeneration,
@@ -313,35 +314,70 @@ export function registerCardLibrary() {
     await expect(card.getByRole('button', { name: '手動改卡' })).toBeEnabled();
   });
 
-  test('卡片編輯的版本位數與進度重設欄位不會擠掉既有密文額度', async ({ page }) => {
-    const { requestId } = await startCardGeneration(page);
-    const [id] = await acceptCards(page, requestId, [{ front: '編輯大小上限', sources: ['summary'] }]);
+  test('認收到上限的舊卡仍有空間回寫版本及進度重設欄位', async ({ request }) => {
+    const id = randomUUID();
     const now = Date.UTC(2000, 0, 2, 12);
     const headers = ownerAt(now);
     const path = `/api/cards/${id}`;
-    // The exact 256 KiB legacy PATCH leaves this much room for opaque ciphertext.
-    const envelope = { format: 1, nonce: 'A'.repeat(16), ciphertext: 'A'.repeat(262_060) };
-    expect(Buffer.byteLength(JSON.stringify({ baseVersion: 1, envelope }))).toBe(262_144);
-    for (let baseVersion = 1; baseVersion <= 10; baseVersion += 1) {
-      const response = await page.request.patch(path, { headers, data: { baseVersion, courseVersion: 1, envelope } });
-      expect(response.status(), `內容底稿版本 ${baseVersion}`).toBe(200);
+    const { dataKey } = await importContentKeys(randomBytes(32));
+    const legacy = {
+      schemaVersion: 1,
+      front: [{ id: 'front', type: 'paragraph', text: '編輯大小上限' }],
+      back: [{ id: 'back', type: 'paragraph', text: '' }],
+      source: { noteId: randomUUID(), version: 1, references: [{ id: 'summary', fingerprint: 'a'.repeat(64) }] },
+    };
+    const ciphertextLimit = 262_068;
+    // Unpadded base64url of the UTF-8 JSON and the 16-byte GCM tag.
+    legacy.back[0].text = 'a'.repeat(ciphertextLimit * 3 / 4 - 16 - Buffer.byteLength(JSON.stringify(legacy)));
+    const envelope = await encryptJson(dataKey, `card:${id}`, legacy);
+    expect(envelope.ciphertext).toHaveLength(ciphertextLimit);
+    expect(Buffer.byteLength(JSON.stringify({ baseVersion: 1, envelope }))).toBe(256 * 1024 + 8);
+
+    const courseId = await createOpaqueCourse(request);
+    try {
+      const snapshot = await request.get(`/api/notes/snapshot?courseId=${courseId}`, { headers });
+      expect(snapshot.status()).toBe(200);
+      const { notebookGeneration } = await snapshot.json();
+      // The shared fixture may already have a multi-digit clock. Use the compact
+      // legacy acceptance metadata only for the PUT, then restore the clock.
+      fixtureD1('UPDATE notebook_clock SET generation = 0 WHERE singleton = 1');
+      try {
+        const accepted = await request.put(path, { headers, data: { envelope, notebookGeneration: 0, courseId, courseVersion: 1 } });
+        expect(accepted.status()).toBe(201);
+      } finally {
+        fixtureD1(`UPDATE notebook_clock SET generation = ${notebookGeneration} WHERE singleton = 1`);
+      }
+
+      for (let baseVersion = 1; baseVersion <= 10; baseVersion += 1) {
+        const response = await request.patch(path, { headers, data: { baseVersion, courseVersion: 1, envelope } });
+        expect(response.status(), `內容底稿版本 ${baseVersion}`).toBe(200);
+      }
+
+      const reset = await request.patch(path, { headers, data: { baseVersion: 11, courseVersion: 1, envelope, resetScheduleVersion: 0 } });
+      expect(reset.status()).toBe(200);
+      expect(await reset.json()).toMatchObject({ id, contentVersion: 12, scheduleVersion: 1, lastReviewedAt: null, dueAt: now });
+
+      // Maximum-width metadata still reaches the version checks.
+      const maxVersions = {
+        baseVersion: Number.MAX_SAFE_INTEGER - 1, courseVersion: Number.MAX_SAFE_INTEGER, envelope,
+        notebookGeneration: Number.MAX_SAFE_INTEGER, resetScheduleVersion: Number.MAX_SAFE_INTEGER - 1,
+      };
+      const stale = await request.patch(path, { headers, data: maxVersions });
+      expect(stale.status()).toBe(409);
+      expect(await stale.json()).toEqual({ error: 'notebook_changed' });
+      const padded = await request.patch(path, {
+        headers: { ...headers, 'Content-Type': 'application/json' }, data: `${JSON.stringify(maxVersions)} `,
+      });
+      expect(padded.status()).toBe(413);
+
+      legacy.back[0].text += 'a';
+      const tooLarge = await encryptJson(dataKey, `card:${id}`, legacy);
+      expect(tooLarge.ciphertext).toHaveLength(ciphertextLimit + 2);
+      const rejected = await request.patch(path, { headers, data: { baseVersion: 12, courseVersion: 1, envelope: tooLarge } });
+      expect(rejected.status()).toBe(413);
+    } finally {
+      fixtureD1(`DELETE FROM cards WHERE id = '${id}'; DELETE FROM courses WHERE id = '${courseId}'`);
     }
-
-    const reset = await page.request.patch(path, { headers, data: { baseVersion: 11, courseVersion: 1, envelope, resetScheduleVersion: 0 } });
-    expect(reset.status()).toBe(200);
-    expect(await reset.json()).toMatchObject({ id, contentVersion: 12, scheduleVersion: 1, lastReviewedAt: null, dueAt: now });
-
-    // All version fields can use their maximum width without rejecting the legacy ciphertext as too large.
-    const maxVersions = await page.request.patch(path, { headers, data: {
-      baseVersion: Number.MAX_SAFE_INTEGER - 1, courseVersion: Number.MAX_SAFE_INTEGER, envelope,
-      notebookGeneration: Number.MAX_SAFE_INTEGER, resetScheduleVersion: Number.MAX_SAFE_INTEGER - 1,
-    } });
-    expect(maxVersions.status()).toBe(409);
-    expect(await maxVersions.json()).toEqual({ error: 'notebook_changed' });
-
-    const tooLarge = { ...envelope, ciphertext: `${envelope.ciphertext}AA` };
-    const rejected = await page.request.patch(path, { headers, data: { baseVersion: 12, courseVersion: 1, envelope: tooLarge } });
-    expect(rejected.status()).toBe(413);
   });
 
   test('手動改卡可保留併發複習或重設，同張卡的舊底稿不會覆蓋新版', async ({ page }) => {
