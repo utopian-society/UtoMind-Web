@@ -1,5 +1,6 @@
 import {
-  fingerprintCardReference, readCardSide, SUMMARY_REFERENCE_ID, type CardDocument, type CardSides, type CardSourceReferences,
+  fingerprintCardReference, makeCardDocument, readCardSide, SUMMARY_REFERENCE_ID,
+  type CardDocument, type CardSides, type CardSourceReferences,
 } from './card-content';
 import { changedCardReferences } from './card-source-check';
 import { NotebookChangedError } from './cards';
@@ -166,12 +167,7 @@ export async function buildCardDocument(draft: CardDraft, source: CardSource): P
     if (!fingerprint) throw new InvalidCardReplyError();
     return { id, fingerprint };
   }));
-  return {
-    schemaVersion: 1,
-    front: draft.front,
-    back: draft.back,
-    source: { noteId: source.noteId, version: source.version, references },
-  };
+  return makeCardDocument(draft, { noteId: source.noteId, version: source.version, references });
 }
 
 /** A guarded write accepts the notebook generation and course, never the source identity. */
