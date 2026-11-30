@@ -1,5 +1,5 @@
 [workspace]
-members = ["worker", "worker/core", "tests/harness/worker", "web/owner-kdf"]
+members = ["worker", "worker/core", "tests/harness/worker", "web/owner-kdf", "web/review-scheduler"]
 default-members = ["worker"]
 resolver = "3"
 
@@ -9,6 +9,7 @@ edition = "2024"
 license = "AGPL-3.0-only"
 
 [workspace.dependencies]
+fsrs = "=7.0.0"
 worker = { version = "0.8.7", features = ["d1"] }
 utomind-worker-core = { path = "worker/core" }
 

@@ -219,7 +219,7 @@ export async function exercisePanelSync(
   })).ok()).toBe(true);
   await expect(device.getByRole('status')).toHaveText('目前沒有到期的卡片。');
 
-  const dueRead = (url: string) => new URL(url).pathname === '/api/cards/due';
+  const dueRead = (url: string) => new URL(url).pathname === '/api/review/due';
   const requests: string[] = [];
   const recordDueRead = (request: { url(): string }) => { if (dueRead(request.url())) requests.push(request.url()); };
   device.on('request', recordDueRead);
