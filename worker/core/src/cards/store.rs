@@ -4,7 +4,8 @@ use crate::courses::CourseMembership;
 use fsrs::MemoryState;
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
-use worker::wasm_bindgen::JsValue;
+use worker::js_sys::{Array, JsString};
+use worker::wasm_bindgen::{JsCast, JsValue};
 use worker::{D1Database, D1Result, Error, Result};
 
 pub(super) struct CardStore(D1Database);
@@ -113,11 +114,11 @@ impl CardStore {
         read_cards(&result)
     }
 
-    pub async fn due(&self, now: u64, opened: &OpenReview) -> Result<String> {
+    pub async fn due(&self, now: u64, opened: &OpenReview) -> Result<JsString> {
         // If the open card still matches all review versions, only its metadata
         // is needed. Probe one extra key for hasMore, then measure the candidate
         // envelopes without decoding their contents. D1 assembles the JSON once.
-        self.0
+        let rows = self.0
             .prepare(format!(
                 "WITH opened AS MATERIALIZED (
                     SELECT id FROM cards WHERE {REVIEW_GUARD}
@@ -157,8 +158,11 @@ impl CardStore {
                 REVIEW_BATCH_SIZE.into(),
                 REVIEW_ENVELOPE_BUDGET.into(),
             ])?
-            .first(Some("batch_json"))
-            .await?
+            .raw_js_value()
+            .await?;
+        rows.first()
+            .and_then(JsCast::dyn_ref::<Array>)
+            .and_then(|row| row.get(0).dyn_into().ok())
             .ok_or_else(|| Error::RustError("Could not read due cards".into()))
     }
 
