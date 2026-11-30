@@ -211,6 +211,24 @@ test('驗證裸 JSON 或單一 JSON 區塊，在頁內預覽、編輯及略過�
     await expect(candidate).toHaveCount(0);
   }
 
+  const [validDraft] = JSON.parse(reply).cards;
+  const paragraph = { type: 'paragraph', text: '原有段落' };
+  const listBlock = (items: unknown[]) => ({ type: 'list', items });
+  const tableBlock = (cell: unknown) => ({ type: 'table', rows: [[cell]] });
+  for (const block of [
+    listBlock([{ blocks: [tableBlock({ blocks: [listBlock(['重複清單'])] })] }]),
+    tableBlock({ blocks: [listBlock([{ blocks: [tableBlock('重複表格')] }])] }),
+    { ...paragraph, inlines: [{ type: 'text', text: '混用兩種段落欄位' }] },
+    { type: 'paragraph', inlines: [{ id: 'model-id', type: 'text', text: '不能自訂 ID' }] },
+    { type: 'paragraph', inlines: [{ type: 'formula', latex: '3^2', display: 'block' }] },
+    { type: 'table', rows: [['欄數'], ['欄數', '不一致']] },
+  ]) {
+    const invalid = JSON.stringify({ requestId, cards: [validDraft, { ...validDraft, back: [block] }] });
+    await evaluateReply(page, invalid);
+    await expect(page.getByRole('alert')).toContainText('AI 回覆的格式或來源引用不符合要求');
+    await expect(candidate).toHaveCount(0);
+  }
+
   await evaluateReply(page, reply);
   await expect(candidate.getByText('<strong>三乘四是多少？</strong>', { exact: true })).toBeVisible();
   await expect(candidate.locator('strong').filter({ hasText: '三乘四是多少？' })).toHaveCount(0);

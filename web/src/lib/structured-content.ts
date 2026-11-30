@@ -230,7 +230,18 @@ export function isContentId(value: unknown): value is string {
   return typeof value === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(value);
 }
 
-function readId(value: unknown, ids: Set<string>): string {
+type ContentReadOptions = Readonly<{
+  // Saved content has IDs; model replies omit them and receive fresh IDs as we read.
+  ids: Set<string> | null;
+  allowRichContent: boolean;
+}>;
+
+function hasFieldCount(value: Record<string, unknown>, count: number, { ids }: ContentReadOptions): boolean {
+  return Object.keys(value).length === count + (ids ? 1 : 0);
+}
+
+function readId(value: unknown, { ids }: ContentReadOptions): string {
+  if (!ids) return crypto.randomUUID();
   if (!isContentId(value) || ids.has(value)) {
     throw new Error('Invalid structured content ID');
   }
@@ -238,31 +249,33 @@ function readId(value: unknown, ids: Set<string>): string {
   return value;
 }
 
-function readInline(value: unknown, ids: Set<string>): ContentInline {
+function readInline(value: unknown, options: ContentReadOptions): ContentInline {
   if (isRecord(value)) {
     const { id, type, text, latex, display } = value;
-    const keys = Object.keys(value).length;
-    if (type === 'text' && keys === 3 && typeof text === 'string') return { id: readId(id, ids), type, text };
-    if (type === 'formula' && keys === 4 && typeof latex === 'string' && (display === 'inline' || display === 'display')) {
-      return { id: readId(id, ids), type, latex, display };
+    if (type === 'text' && hasFieldCount(value, 2, options) && typeof text === 'string') {
+      return { id: readId(id, options), type, text };
+    }
+    if (type === 'formula' && hasFieldCount(value, 3, options) && typeof latex === 'string' && (display === 'inline' || display === 'display')) {
+      return { id: readId(id, options), type, latex, display };
     }
   }
   throw new Error('Invalid structured content inline');
 }
 
-function readBody(value: Record<string, unknown>, ids: Set<string>, allowRichContent: boolean) {
-  if (typeof value.text === 'string') return { text: value.text };
-  if (allowRichContent && Array.isArray(value.inlines) && value.inlines.length > 0) {
-    return { inlines: Array.from(value.inlines, (part) => readInline(part, ids)) };
+function readInlines(value: unknown, options: ContentReadOptions): readonly ContentInline[] {
+  if (options.allowRichContent && Array.isArray(value) && value.length > 0) {
+    return Array.from(value, (part) => readInline(part, options));
   }
   throw new Error('Invalid structured content body');
 }
 
-function readEntry(value: unknown, ids: Set<string>, allowRichContent: boolean, ancestors: readonly ContentContainerType[]): ContentEntry {
-  if (!isRecord(value) || Object.keys(value).length !== 2) throw new Error('Invalid structured content entry');
-  const id = readId(value.id, ids);
-  if (allowRichContent && 'blocks' in value) return { id, blocks: readBlocks(value.blocks, ids, allowRichContent, ancestors) };
-  return { id, ...readBody(value, ids, allowRichContent) };
+function readEntry(value: unknown, options: ContentReadOptions, ancestors: readonly ContentContainerType[]): ContentEntry {
+  if (!options.ids && typeof value === 'string') return { id: readId(undefined, options), text: value };
+  if (!isRecord(value) || !hasFieldCount(value, 1, options)) throw new Error('Invalid structured content entry');
+  const id = readId(value.id, options);
+  if (options.allowRichContent && 'blocks' in value) return { id, blocks: readBlocks(value.blocks, options, ancestors) };
+  if (options.ids && typeof value.text === 'string') return { id, text: value.text };
+  return { id, inlines: readInlines(value.inlines, options) };
 }
 
 function readTableRows(value: unknown, readCell: (cell: unknown) => ContentEntry): ContentTable['rows'] {
@@ -276,23 +289,26 @@ function readTableRows(value: unknown, readCell: (cell: unknown) => ContentEntry
   });
 }
 
-function readBlocks(value: unknown, ids: Set<string>, allowRichContent: boolean, ancestors: readonly ContentContainerType[]): StructuredContent {
+function readBlocks(value: unknown, options: ContentReadOptions, ancestors: readonly ContentContainerType[]): StructuredContent {
   if (!Array.isArray(value) || value.length === 0) throw new Error('Invalid structured content');
 
   return Array.from(value, (block: unknown): ContentBlock => {
-    if (!isRecord(block) || Object.keys(block).length !== 3) {
+    if (!isRecord(block) || !hasFieldCount(block, 2, options)) {
       throw new Error('Invalid structured content block');
     }
-    const id = readId(block.id, ids);
+    const id = readId(block.id, options);
     const { type } = block;
-    if (type === 'paragraph') return { id, type, ...readBody(block, ids, allowRichContent) };
+    if (type === 'paragraph') {
+      if (typeof block.text === 'string') return { id, type, text: block.text };
+      return { id, type, inlines: readInlines(block.inlines, options) };
+    }
     if (type === 'formula' && typeof block.latex === 'string') {
       return { id, type, latex: block.latex };
     }
     if (type === 'list' || type === 'table') {
       if (!canNestContentBlock(type, ancestors)) throw new Error('Invalid structured content nesting');
       const path: readonly ContentContainerType[] = [...ancestors, type];
-      const readChild = (entry: unknown) => readEntry(entry, ids, allowRichContent, path);
+      const readChild = (entry: unknown) => readEntry(entry, options, path);
       if (type === 'table') return { id, type, rows: readTableRows(block.rows, readChild) };
       if (Array.isArray(block.items) && block.items.length > 0) return { id, type, items: Array.from(block.items, readChild) };
     }
@@ -301,5 +317,9 @@ function readBlocks(value: unknown, ids: Set<string>, allowRichContent: boolean,
 }
 
 export function readStructuredContent(value: unknown, allowRichContent = false): StructuredContent {
-  return readBlocks(value, new Set(), allowRichContent, []);
+  return readBlocks(value, { ids: new Set(), allowRichContent }, []);
+}
+
+export function readReplyContent(value: unknown): StructuredContent {
+  return readBlocks(value, { ids: null, allowRichContent: true }, []);
 }
