@@ -201,7 +201,7 @@
               {:else}Cornell 筆記 <code>{note.id.slice(0, 8)}</code>{/if}
             </strong>
             {#if submittedQuery?.all}<span id={`note-course-${note.id}`}>課程：{courseName(note.courseId)}</span>{/if}
-            <span>{openingId === note.id ? '開啟中…' : `版本 ${note.version} →`}</span>
+            <span>{openingId === note.id ? '開啟中…' : '→'}</span>
           </button>
         </li>
       {/each}

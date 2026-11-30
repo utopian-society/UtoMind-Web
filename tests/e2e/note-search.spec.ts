@@ -23,7 +23,7 @@ async function createSavedNote(page: Page, fields: Record<string, string>): Prom
     await page.getByRole('textbox', { name: '全篇小結', exact: true }).fill(fields['全篇小結']);
   }
   const { id } = await (await written).json();
-  await expect(page.getByRole('status')).toHaveText(/^已儲存 · 版本 \d+$/);
+  await expect(page.getByRole('status')).toHaveText('已儲存');
   await page.getByRole('button', { name: /返回筆記列表/ }).click();
   return id;
 }
@@ -148,10 +148,15 @@ test('D1 拒絕提交時不留下新筆記或新索引，重試成功才更新�
   }
 
   await page.getByRole('button', { name: '重試儲存' }).click();
-  await expect(page.getByRole('status')).toHaveText('已儲存 · 版本 2');
+  await expect(page.getByRole('status')).toHaveText('已儲存');
   await page.getByRole('button', { name: /返回筆記列表/ }).click();
   await expect(page.getByRole('status')).toHaveText('找到 0 份 Cornell 筆記。');
   expect((await candidates(oldQuery)).map((note) => note.id)).not.toContain(id);
-  await search(page, updated);
-  await expect(open(page, id)).toContainText('版本 2');
+  const updatedResults = await search(page, updated);
+  expect((await updatedResults.json()).notes).toContainEqual(expect.objectContaining({ id, version: 2 }));
+  const result = open(page, id);
+  await expect(result).toBeVisible();
+  await expect(result).not.toContainText(/版本\s*\d+/);
+  await result.click();
+  await expect(cue).toHaveValue(updated);
 });

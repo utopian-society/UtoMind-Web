@@ -172,7 +172,7 @@ test('正式 App 只初始化一位擁有者，獨立裝置登入、解鎖並同
     await owner.getByRole('textbox', { name: '筆記標題' }).fill(title);
     const saved = await pendingSave;
     const { id, courseId } = await saved.json();
-    await expect(owner.getByRole('status')).toHaveText(/^已儲存 · 版本 \d+$/);
+    await expect(owner.getByRole('status')).toHaveText('已儲存');
 
     expect(await freshContext.cookies()).toEqual([]);
     const fresh = await freshContext.newPage();

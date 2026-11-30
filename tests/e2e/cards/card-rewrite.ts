@@ -161,7 +161,7 @@ export function registerCardRewrites() {
           if (changedNote === '來源筆記的空白列') {
             await device.getByRole('button', { name: '寫提示題', exact: true }).click();
             await device.getByRole('button', { name: '新增筆記列' }).click();
-            await expect(device.getByRole('status')).toHaveText(/^已儲存 · 版本 \d+$/);
+            await expect(device.getByRole('status')).toHaveText('已儲存');
           } else {
             await completeNewVersion(device, '另一台裝置剛重新完成的小結。');
           }

@@ -70,7 +70,7 @@ test('核對無錯漏也須確認完成；已存的出題內容改動後須重�
 
   await page.getByRole('textbox', { name: '全篇小結' }).fill('三組四個合計十二個。');
   await expect(completion.getByText('出題內容已變更，請重新核對並確認完成。')).toBeVisible();
-  await expect(saved).toHaveText(/^已儲存 · 版本 \d+$/);
+  await expect(saved).toHaveText('已儲存');
   await back.click();
   await open.click();
   await expect(completion.getByText('未完成', { exact: true })).toBeVisible();

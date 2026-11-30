@@ -251,7 +251,7 @@ test('空白筆記列儲存後仍可評估與認收同一完成版本的回覆',
       await tab.getByRole('button', { name: '確認提示題' }).click();
       await tab.getByRole('button', { name: '確認作答' }).click();
       await tab.getByRole('button', { name: '確認核對' }).click();
-      await expect(tab.getByRole('status')).toHaveText(/^已儲存 · 版本 \d+$/);
+      await expect(tab.getByRole('status')).toHaveText('已儲存');
       await expect(tab.getByText('已完成', { exact: true })).toBeVisible();
     };
     await addBlankRow(page);

@@ -379,7 +379,7 @@
       {:else if readOnly}已畢業 · 唯讀
       {:else if status.phase === 'saving'}儲存中…
       {:else if status.phase === 'pending'}等待自動儲存
-      {:else if status.version !== null}已儲存 · 版本 {status.version}
+      {:else if status.version !== null}已儲存
       {:else}尚未儲存{/if}
     </span>
     {#if !readOnly && status.phase === 'error' && !saveConflict}
@@ -417,7 +417,7 @@
 {#if viewingSaved}
   <section class="saved-version" aria-label="已儲存版本">
     {#if latest && latestReview}
-      <h2>{latest.document.title.trim() || 'Cornell 筆記'} · 版本 {latest.version}</h2>
+      <h2>{latest.document.title.trim() || 'Cornell 筆記'}</h2>
       {#if latest.courseStatus === 'graduated'}<p>已畢業 · 唯讀</p>{/if}
       {#if latest.document.name.trim()}<p>顯示名稱：{latest.document.name}</p>{/if}
       {#each latest.document.rows as row, index (row.id)}
