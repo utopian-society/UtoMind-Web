@@ -6,6 +6,7 @@ import { encryptJson, importContentKeys } from '../../web/src/lib/content-crypto
 import { newCornellNote } from '../../web/src/lib/cornell';
 import { getComparableQuestionContent } from '../../web/src/lib/cornell-review';
 import { createNoteRepository } from '../../web/src/lib/notes';
+import { fixtureD1 } from '../harness/d1';
 import { cardReply, evaluateReply, fixtureKey, promptRequestId, promptRowAlias } from './cards/support';
 import { courseButton, createCourse, enterTestCourse, exportMarkdown, ownerHeaders } from './course-support';
 
@@ -104,114 +105,119 @@ test('等值轉換保留舊筆記確認及來源指紋；切換公式顯示只�
   await page.getByRole('button', { name: /知識學習/ }).click();
   const courseName = '舊公式相容課程';
   const courseId = await createCourse(page, courseName);
-  const course = { courseId, courseVersion: 1 };
-  const keys = await importContentKeys(Buffer.from(await fixtureKey(page), 'base64'));
-  const request = (path: string, init?: RequestInit) => fetch(new URL(path, page.url()), {
-    ...init, headers: { ...init?.headers, ...ownerHeaders },
-  });
-  const notes = createNoteRepository(keys, request);
-  const cards = createCardRepository(keys.dataKey, request);
-  const noteId = randomUUID();
-  const rowId = randomUUID();
-  const original = String.raw`\sqrt{16}=5`;
-  const replacement = String.raw`\sqrt{16}=4`;
-  const formula = { id: 'root-formula', type: 'formula', latex: original } as const;
-  const cue = { type: 'paragraph', text: '十六的平方根是多少？' } as const;
-  const summary = [{ type: 'paragraph', text: '平方根小結' }] as const;
-  const evidence = { id: rowId, cue: [cue], recall: [{ type: 'formula', latex: replacement }], supplements: [] };
-  const confirmation = `${randomUUID()}:${oldFingerprint({ rows: [evidence], summary })}`;
-  const record = {
-    schemaVersion: 4, title: '舊公式筆記', name: '', step: 'summary', confirmation,
-    rows: [{ id: rowId, cue: [{ id: 'cue', ...cue }], recall: [formula], corrections: [{
-      id: randomUUID(), selection: { id: formula.id, type: 'formula', source: original }, text: replacement,
-    }] }],
-    summary: [{ id: 'summary', ...summary[0] }],
-  };
-  const envelope = await encryptJson(keys.dataKey, `cornell-note:${noteId}`, record);
-  const saved = await page.request.put(`/api/notes/${noteId}`, { headers: ownerHeaders, data: { ...envelope, ...course, baseVersion: 0 } });
-  expect(saved.ok()).toBe(true);
+  try {
+    const course = { courseId, courseVersion: 1 };
+    const keys = await importContentKeys(Buffer.from(await fixtureKey(page), 'base64'));
+    const request = (path: string, init?: RequestInit) => fetch(new URL(path, page.url()), {
+      ...init, headers: { ...init?.headers, ...ownerHeaders },
+    });
+    const notes = createNoteRepository(keys, request);
+    const cards = createCardRepository(keys.dataKey, request);
+    const noteId = randomUUID();
+    const rowId = randomUUID();
+    const original = String.raw`\sqrt{16}=5`;
+    const replacement = String.raw`\sqrt{16}=4`;
+    const formula = { id: 'root-formula', type: 'formula', latex: original } as const;
+    const cue = { type: 'paragraph', text: '十六的平方根是多少？' } as const;
+    const summary = [{ type: 'paragraph', text: '平方根小結' }] as const;
+    const evidence = { id: rowId, cue: [cue], recall: [{ type: 'formula', latex: replacement }], supplements: [] };
+    const confirmation = `${randomUUID()}:${oldFingerprint({ rows: [evidence], summary })}`;
+    const record = {
+      schemaVersion: 4, title: '舊公式筆記', name: '', step: 'summary', confirmation,
+      rows: [{ id: rowId, cue: [{ id: 'cue', ...cue }], recall: [formula], corrections: [{
+        id: randomUUID(), selection: { id: formula.id, type: 'formula', source: original }, text: replacement,
+      }] }],
+      summary: [{ id: 'summary', ...summary[0] }],
+    };
+    const envelope = await encryptJson(keys.dataKey, `cornell-note:${noteId}`, record);
+    const saved = await page.request.put(`/api/notes/${noteId}`, { headers: ownerHeaders, data: { ...envelope, ...course, baseVersion: 0 } });
+    expect(saved.ok()).toBe(true);
 
-  const { notebookGeneration } = await notes.snapshot();
-  const rowCardId = randomUUID();
-  const summaryCardId = randomUUID();
-  for (const [id, referenceId, reference] of [[rowCardId, rowId, evidence], [summaryCardId, 'summary', summary]] as const) {
-    const card = await cards.create(id, {
-      schemaVersion: 1,
-      front: [{ id: 'front', type: 'paragraph', text: '原卡題目' }],
-      back: [{ id: 'back', type: 'paragraph', text: '原卡答案' }],
-      source: { noteId, version: 1, references: [{ id: referenceId, fingerprint: oldFingerprint(reference) }] },
-    }, notebookGeneration, course);
-    await cards.review({ ...card, contentVersion: 1, courseVersion: 1 }, 'good');
+    const { notebookGeneration } = await notes.snapshot();
+    const rowCardId = randomUUID();
+    const summaryCardId = randomUUID();
+    for (const [id, referenceId, reference] of [[rowCardId, rowId, evidence], [summaryCardId, 'summary', summary]] as const) {
+      const card = await cards.create(id, {
+        schemaVersion: 1,
+        front: [{ id: 'front', type: 'paragraph', text: '原卡題目' }],
+        back: [{ id: 'back', type: 'paragraph', text: '原卡答案' }],
+        source: { noteId, version: 1, references: [{ id: referenceId, fingerprint: oldFingerprint(reference) }] },
+      }, notebookGeneration, course);
+      await cards.review({ ...card, contentVersion: 1, courseVersion: 1 }, 'good');
+    }
+    const originalCards = await cards.list(courseId);
+
+    await courseButton(page, courseName).click();
+    const open = page.getByRole('button', { name: '開啟 Cornell 筆記 舊公式筆記' });
+    const back = page.getByRole('button', { name: /返回筆記列表/ });
+    await open.click();
+    await expect(page.getByText('已完成', { exact: true })).toBeVisible();
+    await expect(page.locator('math[display="block"]').first()).toContainText('5');
+    await back.click();
+
+    const legacy = await notes.load(noteId);
+    expect(legacy.document.confirmation).toBe(confirmation);
+    expect(legacy.document.rows).toEqual(record.rows);
+    const row = legacy.document.rows[0];
+    await notes.save(noteId, { ...legacy.document, rows: [{ ...row, recall: [{
+      id: 'paragraph', type: 'paragraph', inlines: [{ ...formula, display: 'display' }],
+    }] }] }, legacy, legacy.version);
+    expect((await notes.load(noteId)).document.confirmation).toBe(confirmation);
+
+    const courseCards = page.getByRole('button', { name: '課程卡片', exact: true });
+    const card = (id: string) => page.getByRole('article', { name: `卡片 ${id.slice(0, 8)}` });
+    const reminder = (id: string) => card(id).getByText('卡片更新提醒', { exact: true });
+    await courseCards.click();
+    await expect(card(rowCardId)).toContainText('原卡答案');
+    await expect(card(summaryCardId)).toContainText('原卡答案');
+    await expect(reminder(rowCardId)).toHaveCount(0);
+    await expect(reminder(summaryCardId)).toHaveCount(0);
+    await back.click();
+
+    await open.click();
+    await page.getByRole('button', { name: '闔書回想', exact: true }).click();
+    await page.getByRole('button', { name: '編輯公式', exact: true }).click();
+    await page.getByRole('combobox', { name: '公式顯示方式' }).selectOption({ label: '行內' });
+    await page.getByRole('button', { name: '確認作答' }).click();
+    await expect(page.getByRole('textbox', { name: '更正公式（LaTeX）' })).toHaveValue(replacement);
+    await page.getByRole('button', { name: '確認核對' }).click();
+    await expect(page.getByText('未完成', { exact: true })).toBeVisible();
+    await back.click();
+
+    const changed = await notes.load(noteId);
+    expect(changed.document.confirmation).toBeNull();
+    expect(changed.document.rows[0]).toMatchObject({
+      recall: [{ inlines: [{ ...formula, display: 'inline' }] }], corrections: record.rows[0].corrections,
+    });
+    await courseCards.click();
+    await expect(reminder(rowCardId)).toBeVisible();
+    await expect(reminder(summaryCardId)).toHaveCount(0);
+    const rewrite = card(rowCardId).getByRole('button', { name: '請 AI 建議改寫' });
+    await expect(rewrite).toHaveCount(0);
+    expect(await cards.list(courseId)).toEqual(originalCards);
+    await back.click();
+
+    await open.click();
+    await page.getByRole('button', { name: '確認完成' }).click();
+    await expect(page.getByText('已完成', { exact: true })).toBeVisible();
+    await back.click();
+    await courseCards.click();
+    await rewrite.click();
+    await page.getByRole('button', { name: '產生純文字提示詞' }).click();
+    const prompt = await page.getByRole('textbox', { name: '純文字提示詞' }).inputValue();
+    expect(JSON.parse(prompt.split('\n出題依據：\n')[1]).rows[0].recall).toEqual([
+      { type: 'paragraph', inlines: [{ type: 'formula', latex: replacement, display: 'inline' }] },
+    ]);
+    const requestId = await promptRequestId(page);
+    const alias = await promptRowAlias(page);
+    await evaluateReply(page, cardReply(requestId, [{ id: alias, quote: original }]));
+    await expect(page.getByText(/AI 回覆的格式或來源引用不符合要求/)).toBeVisible();
+    await evaluateReply(page, cardReply(requestId, [{ id: alias, quote: replacement }]));
+    await expect(page.getByRole('button', { name: '採用改寫', exact: true })).toBeVisible();
+  } finally {
+    // The course deletion trigger also removes its cards and their review queue entries.
+    fixtureD1(`DELETE FROM courses WHERE id = '${courseId}'`);
   }
-  const originalCards = await cards.list(courseId);
-
-  await courseButton(page, courseName).click();
-  const open = page.getByRole('button', { name: '開啟 Cornell 筆記 舊公式筆記' });
-  const back = page.getByRole('button', { name: /返回筆記列表/ });
-  await open.click();
-  await expect(page.getByText('已完成', { exact: true })).toBeVisible();
-  await expect(page.locator('math[display="block"]').first()).toContainText('5');
-  await back.click();
-
-  const legacy = await notes.load(noteId);
-  expect(legacy.document.confirmation).toBe(confirmation);
-  expect(legacy.document.rows).toEqual(record.rows);
-  const row = legacy.document.rows[0];
-  await notes.save(noteId, { ...legacy.document, rows: [{ ...row, recall: [{
-    id: 'paragraph', type: 'paragraph', inlines: [{ ...formula, display: 'display' }],
-  }] }] }, legacy, legacy.version);
-  expect((await notes.load(noteId)).document.confirmation).toBe(confirmation);
-
-  const courseCards = page.getByRole('button', { name: '課程卡片', exact: true });
-  const card = (id: string) => page.getByRole('article', { name: `卡片 ${id.slice(0, 8)}` });
-  const reminder = (id: string) => card(id).getByText('卡片更新提醒', { exact: true });
-  await courseCards.click();
-  await expect(card(rowCardId)).toContainText('原卡答案');
-  await expect(card(summaryCardId)).toContainText('原卡答案');
-  await expect(reminder(rowCardId)).toHaveCount(0);
-  await expect(reminder(summaryCardId)).toHaveCount(0);
-  await back.click();
-
-  await open.click();
-  await page.getByRole('button', { name: '闔書回想', exact: true }).click();
-  await page.getByRole('button', { name: '編輯公式', exact: true }).click();
-  await page.getByRole('combobox', { name: '公式顯示方式' }).selectOption({ label: '行內' });
-  await page.getByRole('button', { name: '確認作答' }).click();
-  await expect(page.getByRole('textbox', { name: '更正公式（LaTeX）' })).toHaveValue(replacement);
-  await page.getByRole('button', { name: '確認核對' }).click();
-  await expect(page.getByText('未完成', { exact: true })).toBeVisible();
-  await back.click();
-
-  const changed = await notes.load(noteId);
-  expect(changed.document.confirmation).toBeNull();
-  expect(changed.document.rows[0]).toMatchObject({
-    recall: [{ inlines: [{ ...formula, display: 'inline' }] }], corrections: record.rows[0].corrections,
-  });
-  await courseCards.click();
-  await expect(reminder(rowCardId)).toBeVisible();
-  await expect(reminder(summaryCardId)).toHaveCount(0);
-  const rewrite = card(rowCardId).getByRole('button', { name: '請 AI 建議改寫' });
-  await expect(rewrite).toHaveCount(0);
-  expect(await cards.list(courseId)).toEqual(originalCards);
-  await back.click();
-
-  await open.click();
-  await page.getByRole('button', { name: '確認完成' }).click();
-  await expect(page.getByText('已完成', { exact: true })).toBeVisible();
-  await back.click();
-  await courseCards.click();
-  await rewrite.click();
-  await page.getByRole('button', { name: '產生純文字提示詞' }).click();
-  const prompt = await page.getByRole('textbox', { name: '純文字提示詞' }).inputValue();
-  expect(JSON.parse(prompt.split('\n出題依據：\n')[1]).rows[0].recall).toEqual([
-    { type: 'paragraph', inlines: [{ type: 'formula', latex: replacement, display: 'inline' }] },
-  ]);
-  const requestId = await promptRequestId(page);
-  const alias = await promptRowAlias(page);
-  await evaluateReply(page, cardReply(requestId, [{ id: alias, quote: original }]));
-  await expect(page.getByText(/AI 回覆的格式或來源引用不符合要求/)).toBeVisible();
-  await evaluateReply(page, cardReply(requestId, [{ id: alias, quote: replacement }]));
-  await expect(page.getByRole('button', { name: '採用改寫', exact: true })).toBeVisible();
 });
 
 test('等值轉換不重新提醒已保留原卡但仍有失效勘誤的來源', async () => {
